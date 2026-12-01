@@ -61,7 +61,7 @@ Card {
                 text: {
                     if (!ps.link.connected)
                         return ps.link.errorString.length ? ps.link.errorString
-                             : (Core.can.busy ? qsTr("Đang mở adapter…")
+                             : (Core.can.busy ? (Core.can.bridge ? qsTr("Đang kết nối MainBoard…") : qsTr("Đang mở adapter…"))
                                 : (Core.ctrl.connectionMode === 3 && Core.wifi.busy ? Core.wifi.stateText : qsTr("Chưa kết nối")))
                     var age = ps.link.lastLineAgeMs
                     return (Core.ctrl.openPorts > 1 ? ps.link.portName + " · " : "")
@@ -282,6 +282,51 @@ Card {
                             muted: true
                             font.pixelSize: Theme.fontTiny
                         }
+                        // MainBoard as the adapter: TCP to its WiFi module, or its USB port
+                        FormRow {
+                            visible: Core.can.backend === 2
+                            label: qsTr("Module WiFi")
+                            FlatField {
+                                Layout.fillWidth: true
+                                text: Core.can.mbHost
+                                onEditingFinished: Core.can.mbHost = text.trim()
+                            }
+                            TextLabel { text: ":"; secondary: true }
+                            NumberField {
+                                Layout.preferredWidth: 70
+                                value: Core.can.mbPort; decimals: 0; from: 1; to: 65535
+                                onCommitted: (v) => Core.can.mbPort = v
+                            }
+                        }
+                        FormRow {
+                            visible: Core.can.backend === 3
+                            label: qsTr("Cổng USB MB")
+                            FlatCombo {
+                                id: mbPortCombo
+                                Layout.fillWidth: true
+                                editable: true
+                                model: Core.link.ports
+                                Component.onCompleted: editText = Core.can.mbSerial
+                                Connections {
+                                    target: Core.can
+                                    function onSettingsChanged() { if (mbPortCombo.editText !== Core.can.mbSerial) mbPortCombo.editText = Core.can.mbSerial }
+                                }
+                                onActivated: (i) => Core.can.mbSerial = textAt(i)
+                                onAccepted: Core.can.mbSerial = editText
+                                onEditTextChanged: if (editText.length) Core.can.mbSerial = editText
+                            }
+                            IconButton { iconPath: Icons.refresh; tip: qsTr("Quét lại cổng"); onClicked: Core.link.refreshPorts() }
+                        }
+                        TextLabel {
+                            Layout.fillWidth: true
+                            visible: Core.can.bridge
+                            text: qsTr("Khung CAN đi qua MainBoard (fw mbtest-0.4+). App phát HB; mất link → MCB tắt motor sau 300 ms, app tự nối lại. Console: \"@MB <lệnh>\" gửi cho chính MainBoard.")
+                                  + (Core.can.backend === 2 ? qsTr(" MainBoard phải đã wifi on.") : "")
+                            muted: true
+                            wrapMode: Text.WordWrap
+                            elide: Text.ElideNone
+                            font.pixelSize: Theme.fontTiny
+                        }
                     }
                     // ---- WiFi: TCP to the MainBoard ESP32-S2 bridge ----
                     FormRow {
@@ -415,6 +460,7 @@ Card {
                                 .arg(Math.round(Core.can.txFramesPerSec))
                                 .arg(Core.can.statusLostText)
                                 + (Core.can.busStateText.length ? " · " + Core.can.busStateText : "")
+                                + (Core.can.bridge && Core.can.reconnects > 0 ? qsTr(" · nối lại %1 lần").arg(Core.can.reconnects) : "")
                     }
                     TextLabel {
                         Layout.fillWidth: true

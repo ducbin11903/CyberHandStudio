@@ -1,6 +1,6 @@
 # Trạng thái phát triển
 
-Cập nhật: 2026-09-27
+Cập nhật: 2026-12-01
 
 ## Đã xong
 
@@ -87,6 +87,21 @@ Cập nhật: 2026-09-27
 
 - `ping\n` mỗi 1 s khi không có lệnh khác; byte bất kỳ nhận về reset timeout 3 s; ping/pong ẩn khỏi Console
   (tùy chọn "Hiện ping"), RTT; tùy chọn bật/tắt "Timeout 3 s" (lưu trong profile). Bỏ cách tính im lặng theo log rate.
+
+### 0.9.0 — CAN qua MainBoard (fw mbtest-0.4)
+
+- Chế độ CAN thêm 2 adapter: "MainBoard qua WiFi" (TCP host:8888) và "MainBoard qua USB" (cổng COM của MainBoard).
+  MainBoard chuyển khung CAN thành dòng `C <id> <hex>`; phần còn lại của chế độ CAN (định tuyến khớp, STATUS,
+  POS_ALL, E-STOP, CAN monitor) giữ nguyên.
+- Kết nối: `cb on` → chờ `OK cb on wifi|usb` 1.5 s (fw cũ trả ERR → báo cần mbtest-0.4). HB 0x080 mỗi 100 ms do app phát.
+  Ngắt: `D` (0x200) → `cb off` → đóng.
+- Giữ kết nối: `ping` khi 1 s chưa nhận gì, 3 s im → mất link → tự nối lại mỗi 2 s tới khi bấm Disconnect
+  (đếm "nối lại N lần"). Nối lại xong app gửi lại `i`, `canlog 50`.
+- Dòng text của MainBoard (`OK`, `ERR`, `FAULT:`, `CAN:`) hiện trong Console nguồn MB. `@MB <lệnh>` (Console, macro)
+  gửi lệnh cho chính MainBoard.
+- `--can mb:<host>[:port]`, `--can mb:usb:<COM>`; host/port/cổng lưu trong profile.
+- fw_sim `--mb-bridge <port>` (TCP) / `--mb-bridge pty` (USB) giả lập MainBoard + 2 node MCB; `@MB simsilent <s>`,
+  `@MB simclose` để thử mất link.
 
 ## Giả định cần Duc xác nhận
 

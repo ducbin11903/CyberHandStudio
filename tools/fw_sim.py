@@ -25,6 +25,10 @@ WiFi (app mode "WiFi"): --tcp 8888 serves the chosen firmware (any of the option
 CAN (app mode "CAN", adapter "Virtual (UDP)"): --can-udp 7470 runs both MCUs as CAN nodes
          (fw 0.11-g474, protocol CAN v1 in docs/PROTOCOL.md): TEXT 0x280+n, STATUS 0x300+n at
          `canlog <hz>`, POS_ALL, E-STOP, HOST_HB watchdog; sim command `simdrop <n>` skips STATUS seq.
+CAN through the MainBoard (adapter "MainBoard qua WiFi / USB"): --mb-bridge 8888 (TCP) or --mb-bridge pty
+         emulates MainBoard fw mbtest-0.4: `cb on|off`, `cb`, `ping`, frames as "C <id> <hex>" lines, both
+         MCB nodes behind it; sim commands (console "@MB ...") `simsilent <s>` (no output for s seconds),
+         `simclose` (drop the TCP client).
 """
 import argparse
 import math
@@ -954,6 +958,194 @@ class CanNode:
             self.status()
 
 
+def can_dispatch(nodes, fid, data, flags, send):
+    """one frame from the host to both MCB nodes"""
+    if fid == CAN_ESTOP:
+        for nd in nodes:
+            nd.estop()
+    elif fid == CAN_HB:
+        for nd in nodes:
+            nd.heartbeat()
+    elif fid == CAN_POS_ALL:
+        for nd in nodes:
+            nd.pos_all(data)
+    elif CAN_CMD <= fid <= CAN_CMD + 2:
+        line = data.replace(b"\0", b"").decode(errors="replace").strip()
+        for nd in nodes:
+            if fid == CAN_CMD or fid == CAN_CMD + nd.n:
+                nd.command(line)
+    elif fid in (CAN_PING + 1, CAN_PING + 2):
+        send(CAN_PONG + fid - CAN_PING, data, bool(flags & 1), bool(flags & 2))
+
+
+def run_mb_bridge(a):
+    """MainBoard mbtest-0.4 as a CAN bridge: TCP (WiFi module) or a pty (its USB CDC), both MCB nodes behind it"""
+    import socket
+    usb = a.mb_bridge == "pty"
+    eol = b"\r\n" if usb else b"\n"
+    st = {"cb": False, "silent_until": 0.0, "tx": 0, "rx": 0, "err": 0}
+    if usb:
+        import pty
+        import tty
+        master, slave = pty.openpty()
+        tty.setraw(slave)
+        name = os.ttyname(slave)
+        os.set_blocking(master, False)
+        if a.link:
+            try:
+                os.remove(a.link)
+            except FileNotFoundError:
+                pass
+            os.symlink(name, a.link)
+        print("MainBoard USB (pty) %s" % name, flush=True)
+
+        def read():
+            try:
+                return os.read(master, 4096)
+            except (BlockingIOError, OSError):
+                return b""
+
+        def write_raw(b):
+            if time.time() < st["silent_until"]:
+                return
+            try:
+                os.write(master, b)
+            except OSError:
+                pass
+
+        def drop_client():
+            pass
+    else:
+        srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        srv.bind((a.tcp_host, int(a.mb_bridge)))
+        srv.listen(1)
+        srv.setblocking(False)
+        client = [None]
+        print("MainBoard WiFi TCP %s:%s" % (a.tcp_host, a.mb_bridge), flush=True)
+
+        def drop_client():
+            if client[0] is not None:
+                client[0].close()
+                client[0] = None
+            if st["cb"]:
+                st["cb"] = False
+                print("cb off (client gone)", flush=True)
+
+        def read():
+            try:
+                c, _ = srv.accept()
+                c.setblocking(False)
+                c.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                drop_client()
+                client[0] = c
+            except (BlockingIOError, OSError):
+                pass
+            if client[0] is None:
+                return b""
+            try:
+                d = client[0].recv(4096)
+                if d == b"":
+                    drop_client()
+                return d
+            except BlockingIOError:
+                return b""
+            except OSError:
+                drop_client()
+                return b""
+
+        def write_raw(b):
+            if client[0] is None or time.time() < st["silent_until"]:
+                return
+            try:
+                client[0].sendall(b)
+            except (BlockingIOError, OSError):
+                pass
+
+    def say(line):
+        write_raw(line.encode() + eol)
+
+    def send(fid, data, fd=True, brs=True):     # a frame from an MCB node
+        if not st["cb"]:
+            return
+        data = fd_pad(data) if fd else bytes(data[:8])
+        st["rx"] += 1
+        write_raw(("C %03X %s" % (fid, bytes(data).hex().upper())).encode() + eol)
+
+    sensor = BoardSensor(a.temp, a.vbat)
+    nodes = [CanNode(1, sensor, send), CanNode(2, sensor, send)]
+    for nd in nodes:
+        nd.g.no_vm = a.no_vm
+
+    def frame_line(rest):
+        parts = rest.split()
+        if not st["cb"]:
+            return say("ERR C: cb off")
+        if not parts or len(parts) > 2 or len(parts[0]) > 3:
+            return say("ERR C: id")
+        try:
+            fid = int(parts[0], 16)
+            data = bytes.fromhex(parts[1]) if len(parts) == 2 else b""
+        except ValueError:
+            st["err"] += 1
+            return say("ERR C: data")
+        if len(parts) == 2 and len(parts[1]) % 2:
+            return say("ERR C: so hex le")
+        if fid > 0x7FF or len(data) > 64:
+            return say("ERR C: id" if fid > 0x7FF else "ERR C: data")
+        st["tx"] += 1
+        can_dispatch(nodes, fid, fd_pad(data), 3, send)
+
+    def command(line):
+        parts = line.split()
+        if not parts:
+            return
+        c, args = parts[0], parts[1:]
+        if c == "C":
+            return frame_line(line[1:])
+        if c == "ping":
+            return say("pong")
+        if c == "i":
+            return say("ID: mcu=MB fw=mbtest-0.4-sim cb=%s" % ("on" if st["cb"] else "off"))
+        if c == "cb":
+            if args and args[0] == "on":
+                st["cb"] = True
+                print("cb on", flush=True)
+                return say("OK cb on %s" % ("usb" if usb else "wifi"))
+            if args and args[0] == "off":
+                if st["cb"]:
+                    can_dispatch(nodes, CAN_CMD, b"D\n", 3, send)
+                st["cb"] = False
+                print("cb off", flush=True)
+                say("OK can off")
+                return say("OK cb off")
+            return say("OK cb %s tx=%d rx=%d err=%d can=%s drop=0 ovf=0"
+                       % (("usb" if usb else "wifi") if st["cb"] else "off", st["tx"], st["rx"], st["err"],
+                          "on" if st["cb"] else "off"))
+        # sim only: stop answering for <s> seconds (link-loss test), or close the TCP client
+        if c == "simsilent":
+            st["silent_until"] = time.time() + (float(args[0]) if args else 5.0)
+            return
+        if c == "simclose":
+            return drop_client()
+        say("ERR lenh khong ro: %s" % c)
+
+    buf = b""
+    last = time.time()
+    while True:
+        data = read()
+        if data:
+            buf += data
+            while b"\n" in buf:
+                raw, buf = buf.split(b"\n", 1)
+                command(raw.decode(errors="replace").strip())
+        now = time.time()
+        for nd in nodes:
+            nd.step(now - last)
+        last = now
+        time.sleep(0.001)
+
+
 def run_can_udp(a):
     import socket
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -991,22 +1183,7 @@ def run_can_udp(a):
             flags, n, fid = struct.unpack_from("<BBI", pkt, 2)
             data = pkt[8:8 + n]
             fid &= 0x1FFFFFFF if flags & 4 else 0x7FF
-            if fid == CAN_ESTOP:
-                for nd in nodes:
-                    nd.estop()
-            elif fid == CAN_HB:
-                for nd in nodes:
-                    nd.heartbeat()
-            elif fid == CAN_POS_ALL:
-                for nd in nodes:
-                    nd.pos_all(data)
-            elif CAN_CMD <= fid <= CAN_CMD + 2:
-                line = data.replace(b"\0", b"").decode(errors="replace").strip()
-                for nd in nodes:
-                    if fid == CAN_CMD or fid == CAN_CMD + nd.n:
-                        nd.command(line)
-            elif fid in (CAN_PING + 1, CAN_PING + 2):
-                send(CAN_PONG + fid - CAN_PING, data, bool(flags & 1), bool(flags & 2))
+            can_dispatch(nodes, fid, data, flags, send)
         now = time.time()
         for nd in nodes:
             nd.step(now - last)
@@ -1062,11 +1239,16 @@ def main():
     ap.add_argument("--can-host", default="127.0.0.1", help="with --can-udp: address to listen on")
     ap.add_argument("--tcp", type=int, metavar="PORT",
                     help="serve this firmware over TCP like the MainBoard WiFi bridge (app: Kết nối -> WiFi, 127.0.0.1:PORT)")
-    ap.add_argument("--tcp-host", default="127.0.0.1", help="with --tcp: address to listen on (0.0.0.0 = every interface)")
+    ap.add_argument("--tcp-host", default="127.0.0.1", help="with --tcp / --mb-bridge: address to listen on (0.0.0.0 = every interface)")
+    ap.add_argument("--mb-bridge", metavar="PORT|pty",
+                    help="MainBoard mbtest-0.4 CAN bridge (`cb on`, C lines) with both MCB nodes behind it: "
+                         "TCP port (app: CAN -> MainBoard qua WiFi) or pty (CAN -> MainBoard qua USB)")
     a = ap.parse_args()
 
     if a.can_udp:
         return run_can_udp(a)
+    if a.mb_bridge:
+        return run_mb_bridge(a)
 
     if a.port:
         import serial  # pyserial

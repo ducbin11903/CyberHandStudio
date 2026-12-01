@@ -89,6 +89,15 @@ void CanWorker::send(const Frame &f)
     m_sentBatch << s;
 }
 
+void CanWorker::sendLine(const QString &line)
+{
+    if (!m_be)
+        return;
+    QString err;
+    if (!m_be->writeText(line, &err))
+        emit failed(err);
+}
+
 void CanWorker::poll()
 {
     if (!m_be)
@@ -101,7 +110,20 @@ void CanWorker::poll()
             f.t = t;
         emit received(in);
     }
+    QStringList lines;
+    m_be->readText(lines);
+    if (!lines.isEmpty())
+        emit text(lines);
     flushSent();
+    QString why;
+    if (m_be->lost(&why)) {
+        m_poll->stop();
+        m_hb->stop();
+        m_state->stop();
+        m_be->close(); // no `cb off`: the link is gone
+        m_be.reset();
+        emit lost(why);
+    }
 }
 
 void CanWorker::heartbeat()
@@ -361,6 +383,12 @@ CanBus::CanBus(QObject *parent)
     connect(this, &CanBus::startWorker, m_worker, &CanWorker::start);
     connect(this, &CanBus::stopWorker, m_worker, &CanWorker::stop);
     connect(this, &CanBus::transmit, m_worker, &CanWorker::send);
+    connect(this, &CanBus::transmitLine, m_worker, &CanWorker::sendLine);
+    connect(m_worker, &CanWorker::text, this, [this](const QStringList &lines) {
+        for (const QString &l : lines)
+            emit bridgeText(l);
+    });
+    connect(m_worker, &CanWorker::lost, this, &CanBus::onLost);
     connect(m_worker, &CanWorker::opened, this, &CanBus::onOpened);
     connect(m_worker, &CanWorker::closed, this, &CanBus::onClosed);
     connect(m_worker, &CanWorker::received, this, &CanBus::onReceived);
@@ -370,6 +398,9 @@ CanBus::CanBus(QObject *parent)
         m_state = s;
         emit statsChanged();
     });
+    m_retry.setSingleShot(true);
+    m_retry.setInterval(2000);
+    connect(&m_retry, &QTimer::timeout, this, &CanBus::retry);
     m_thread.setObjectName(QStringLiteral("CAN"));
     m_thread.start(QThread::HighPriority);
 
@@ -404,7 +435,7 @@ Transport *CanBus::node2() const { return m_nodes[1]; }
 
 QStringList CanBus::backendNames() const
 {
-    return {tr("Waveshare USB-CAN-FD"), tr("Ảo (UDP, fw_sim)")};
+    return {tr("Waveshare USB-CAN-FD"), tr("Ảo (UDP, fw_sim)"), tr("MainBoard qua WiFi"), tr("MainBoard qua USB")};
 }
 
 void CanBus::setConfig(const CanConfig &c)
@@ -415,7 +446,7 @@ void CanBus::setConfig(const CanConfig &c)
 
 void CanBus::setBackend(int b)
 {
-    b = qBound(0, b, 1);
+    b = qBound(0, b, 3);
     if (b == m_cfg.backend)
         return;
     m_cfg.backend = b;
@@ -481,6 +512,31 @@ void CanBus::setUdpPort(int p)
     emit settingsChanged();
 }
 
+void CanBus::setMbHost(const QString &h)
+{
+    if (h == m_cfg.mbHost)
+        return;
+    m_cfg.mbHost = h;
+    emit settingsChanged();
+}
+
+void CanBus::setMbPort(int p)
+{
+    p = qBound(1, p, 65535);
+    if (p == m_cfg.mbPort)
+        return;
+    m_cfg.mbPort = p;
+    emit settingsChanged();
+}
+
+void CanBus::setMbSerial(const QString &p)
+{
+    if (p == m_cfg.mbSerial)
+        return;
+    m_cfg.mbSerial = p;
+    emit settingsChanged();
+}
+
 qint64 CanBus::statusLost() const
 {
     return qint64(m_seq[0].lost() + m_seq[1].lost());
@@ -509,9 +565,11 @@ QString CanBus::busStateText() const
 
 bool CanBus::open()
 {
-    if (m_connected || m_opening)
+    if (m_connected || m_opening || m_retry.isActive())
         return true;
     setError(QString());
+    m_reconnects = 0;
+    m_reopening = false;
     m_opening = true;
     m_desc.clear();
     m_state = CanBusState();
@@ -526,6 +584,12 @@ void CanBus::close()
         m_virtual = false;
         setConnected(false);
         return;
+    }
+    m_autoReconnect = false;
+    m_reopening = false;
+    if (m_retry.isActive()) {
+        m_retry.stop();
+        emit connectedChanged(); // busy -> idle
     }
     if (!m_connected && !m_opening)
         return;
@@ -555,14 +619,71 @@ void CanBus::injectFrame(const Frame &f)
 
 void CanBus::onOpened(bool ok, const QString &error, const QString &description)
 {
+    if (!m_opening)
+        return; // Disconnect while the worker was still opening: its stop() follows and closes it
     m_opening = false;
     if (!ok) {
-        setError(error);
+        if (m_reopening && m_autoReconnect) {
+            // reconnecting after a lost link: keep trying until Disconnect
+            setError(tr("%1 — thử lại sau %2 s").arg(error).arg(m_retry.interval() / 1000));
+            m_retry.start();
+        } else {
+            setError(error);
+        }
         emit connectedChanged();
         return;
     }
+    if (m_reopening)
+        ++m_reconnects;
+    m_reopening = false;
+    m_autoReconnect = m_cfg.isBridge();
+    setError(QString());
     m_desc = description;
     setConnected(true);
+}
+
+void CanBus::onLost(const QString &why)
+{
+    m_posTimer.stop();
+    m_posPending = false;
+    setConnected(false);
+    if (m_autoReconnect) {
+        setError(tr("Mất kết nối MainBoard: %1 — thử lại sau %2 s").arg(why).arg(m_retry.interval() / 1000));
+        m_retry.start();
+        emit connectedChanged(); // busy
+    } else {
+        setError(tr("Mất kết nối MainBoard: %1").arg(why));
+    }
+}
+
+void CanBus::retry()
+{
+    if (!m_autoReconnect || m_connected || m_opening)
+        return;
+    m_reopening = true;
+    m_opening = true;
+    m_state = CanBusState();
+    emit connectedChanged();
+    emit statsChanged();
+    emit startWorker(m_cfg);
+}
+
+bool CanBus::sendBridgeLine(const QString &line)
+{
+    const QString t = line.trimmed();
+    if (t.isEmpty())
+        return false;
+    if (!m_cfg.isBridge()) {
+        setError(tr("@MB chỉ dùng được khi CAN qua MainBoard"));
+        return false;
+    }
+    if (!m_connected) {
+        setError(tr("MainBoard chưa kết nối"));
+        return false;
+    }
+    emit transmitLine(t);
+    emit bridgeSent(t);
+    return true;
 }
 
 void CanBus::onClosed()

@@ -600,11 +600,28 @@ QVector<int> HandController::routeOf(QString &line) const
     return {mainPort()};
 }
 
+// CAN through the MainBoard: "@MB <line>" goes to the MainBoard CLI itself, not to the MCB
+bool HandController::isMbLine(const QString &t)
+{
+    return t.startsWith(QLatin1String("@MB"), Qt::CaseInsensitive) && (t.size() == 3 || t.at(3).isSpace());
+}
+
+bool HandController::sendMbLine(const QString &t)
+{
+    if (!useCan() || !m_can) {
+        m_console->error(tr("@MB chỉ dùng được ở chế độ CAN qua MainBoard"));
+        return false;
+    }
+    return m_can->sendBridgeLine(t.mid(3));
+}
+
 bool HandController::send(const QString &line)
 {
     QString t = line.trimmed();
     if (t.isEmpty())
         return false;
+    if (isMbLine(t))
+        return sendMbLine(t);
     const QVector<int> targets = routeOf(t);
     if (useCan() && targets.size() > 1)
         return sendAll(t); // both MCUs: one 0x200 frame
@@ -619,6 +636,8 @@ bool HandController::sendConsole(const QString &line)
     const QString t = line.trimmed();
     if (t.isEmpty())
         return false;
+    if (isMbLine(t))
+        return sendMbLine(t);
     if (openPorts() < 2 || m_consoleTarget == 0)
         return send(t);
     if (m_consoleTarget == 3)

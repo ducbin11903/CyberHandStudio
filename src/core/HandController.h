@@ -100,6 +100,9 @@ public:
     Q_INVOKABLE bool send(const QString &line);
     // console input: send() or the port picked in consoleTarget
     Q_INVOKABLE bool sendConsole(const QString &line);
+    // "@MB <line>": CAN through the MainBoard, a line for the MainBoard CLI
+    static bool isMbLine(const QString &line);
+    bool sendMbLine(const QString &line);
     // one port, no routing
     Q_INVOKABLE bool sendTo(int port, const QString &line);
     // every open port

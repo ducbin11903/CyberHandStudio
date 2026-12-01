@@ -116,6 +116,16 @@ AppCore::AppCore(const QString &configDir, QObject *parent)
         if (m_can->connected())
             m_console->info(tr("CAN: %1").arg(m_can->description()));
     });
+    // CAN through the MainBoard: what the MainBoard itself prints / what we typed for it (@MB)
+    connect(m_can, &CanBus::bridgeText, this, [this](const QString &line) {
+        if (line.startsWith(QLatin1String("ERR")) || line.startsWith(QLatin1String("FAULT")))
+            m_console->append(ConsoleModel::Error, line, QStringLiteral("MB"));
+        else
+            m_console->onRx(line, QStringLiteral("MB"));
+    });
+    connect(m_can, &CanBus::bridgeSent, this, [this](const QString &line) {
+        m_console->onSent(line, false, QStringLiteral("MB"));
+    });
     // STATUS -> log line: the main joint's block becomes the head channels
     m_can->setHeadJoint(m_hand->benchJoint() + 1);
     connect(m_hand, &HandModel::benchJointChanged, this, [this]() { m_can->setHeadJoint(m_hand->benchJoint() + 1); });
@@ -391,13 +401,26 @@ void AppCore::openCanAtStart(const QString &spec)
 {
     const QStringList p = spec.split(QLatin1Char(':'));
     m_ctrl->setConnectionMode(2);
-    if (p.value(0).compare(QLatin1String("udp"), Qt::CaseInsensitive) == 0) {
+    const QString kind = p.value(0).toLower();
+    if (kind == QLatin1String("udp")) {
         m_can->setBackend(CanConfig::Udp);
         if (p.size() == 2)
             m_can->setUdpPort(p[1].toInt());
         else if (p.size() >= 3) {
             m_can->setUdpHost(p[1]);
             m_can->setUdpPort(p[2].toInt());
+        }
+    } else if (kind == QLatin1String("mb")) {
+        // mb:<host>[:port] = MainBoard over WiFi, mb:usb:<COM> = MainBoard USB
+        if (p.value(1).compare(QLatin1String("usb"), Qt::CaseInsensitive) == 0) {
+            m_can->setBackend(CanConfig::MbUsb);
+            m_can->setMbSerial(p.mid(2).join(QLatin1Char(':')));
+        } else {
+            m_can->setBackend(CanConfig::MbWifi);
+            if (p.size() >= 2 && !p[1].isEmpty())
+                m_can->setMbHost(p[1]);
+            if (p.size() >= 3)
+                m_can->setMbPort(p[2].toInt());
         }
     } else {
         m_can->setBackend(CanConfig::Waveshare);
@@ -921,7 +944,10 @@ QJsonObject AppCore::collect() const
                                                  {QStringLiteral("dataBaud"), cc.dataBaud},
                                                  {QStringLiteral("termination"), cc.termination},
                                                  {QStringLiteral("udpHost"), cc.udpHost},
-                                                 {QStringLiteral("udpPort"), cc.udpPort}});
+                                                 {QStringLiteral("udpPort"), cc.udpPort},
+                                                 {QStringLiteral("mbHost"), cc.mbHost},
+                                                 {QStringLiteral("mbPort"), cc.mbPort},
+                                                 {QStringLiteral("mbSerial"), cc.mbSerial}});
     o.insert(QStringLiteral("control"), QJsonObject{
         {QStringLiteral("protocol"), m_ctrl->protocol()},
         {QStringLiteral("deadband"), m_ctrl->deadband()},
@@ -999,6 +1025,9 @@ void AppCore::apply(const QJsonObject &o)
         cc.termination = cj.value(QStringLiteral("termination")).toBool(cc.termination);
         cc.udpHost = cj.value(QStringLiteral("udpHost")).toString(cc.udpHost);
         cc.udpPort = cj.value(QStringLiteral("udpPort")).toInt(cc.udpPort);
+        cc.mbHost = cj.value(QStringLiteral("mbHost")).toString(cc.mbHost);
+        cc.mbPort = cj.value(QStringLiteral("mbPort")).toInt(cc.mbPort);
+        cc.mbSerial = cj.value(QStringLiteral("mbSerial")).toString(cc.mbSerial);
         m_can->setConfig(cc);
     }
     const QJsonObject c = o.value(QStringLiteral("control")).toObject();

@@ -1,10 +1,13 @@
 #include "CanBackend.h"
 
 #include <QCoreApplication>
+#include <QElapsedTimer>
 #include <QFileInfo>
 #include <QHostAddress>
 #include <QLibrary>
 #include <QNetworkDatagram>
+#include <QSerialPort>
+#include <QTcpSocket>
 #include <QUdpSocket>
 #include <QtEndian>
 #include <cstring>
@@ -47,6 +50,59 @@ bool decode(const QByteArray &d, CanV1::Frame *f)
 }
 
 } // namespace CanUdp
+
+// ---------------------------------------------------------------------------
+// MainBoard CAN bridge line format
+
+namespace CanBridge {
+
+QByteArray encode(const CanV1::Frame &f)
+{
+    QByteArray l("C ");
+    l += QByteArray::number(f.id & 0x7FF, 16).toUpper().rightJustified(3, '0');
+    if (!f.data.isEmpty()) {
+        l += ' ';
+        l += f.data.left(64).toHex().toUpper();
+    }
+    l += '\n';
+    return l;
+}
+
+bool isFrameLine(const QByteArray &line)
+{
+    return line.size() >= 3 && line[0] == 'C' && line[1] == ' ';
+}
+
+static bool isHex(const QByteArray &h)
+{
+    for (char c : h)
+        if (!((c >= '0' && c <= '9') || (c >= 'A' && c <= 'F') || (c >= 'a' && c <= 'f')))
+            return false;
+    return true;
+}
+
+bool decode(const QByteArray &line, CanV1::Frame *f)
+{
+    if (!isFrameLine(line))
+        return false;
+    const QList<QByteArray> parts = line.mid(2).simplified().split(' ');
+    if (parts.isEmpty() || parts.size() > 2 || parts[0].isEmpty() || parts[0].size() > 3 || !isHex(parts[0]))
+        return false;
+    CanV1::Frame r;
+    r.id = parts[0].toUInt(nullptr, 16);
+    if (parts.size() == 2) {
+        const QByteArray &h = parts[1];
+        if (h.size() % 2 || h.size() > 128 || !isHex(h))
+            return false;
+        r.data = QByteArray::fromHex(h);
+    }
+    r.fd = true;
+    r.brs = true;
+    *f = r;
+    return true;
+}
+
+} // namespace CanBridge
 
 namespace {
 
@@ -100,6 +156,257 @@ private:
     std::unique_ptr<QUdpSocket> m_sock;
     QHostAddress m_host;
     quint16 m_port = 0;
+};
+
+// ---------------------------------------------------------------------------
+// MainBoard as the adapter (fw mbtest-0.4): TCP to the ESP32-S2 WiFi bridge, or the MainBoard USB CDC.
+// `cb on` hands the bus to us (the MainBoard stops its own HOST_HB), frames go both ways as "C" lines,
+// everything else the MainBoard prints is passed on as text. `cb off` on close.
+
+class MbBridgeBackend : public CanBackend
+{
+public:
+    bool open(const CanConfig &cfg, QString *error) override
+    {
+        m_silenceMs = qMax(1000, cfg.mbSilenceMs);
+        if (cfg.backend == CanConfig::MbWifi) {
+            const QString host = cfg.mbHost.trimmed();
+            auto *sock = new QTcpSocket;
+            m_dev.reset(sock);
+            m_tcp = sock;
+            sock->connectToHost(host, quint16(cfg.mbPort));
+            if (!sock->waitForConnected(4000)) {
+                *error = QStringLiteral("Không kết nối được MainBoard %1:%2 — %3").arg(host).arg(cfg.mbPort).arg(sock->errorString());
+                drop();
+                return false;
+            }
+            sock->setSocketOption(QAbstractSocket::LowDelayOption, 1);
+            m_desc = QStringLiteral("MainBoard WiFi %1:%2").arg(host).arg(cfg.mbPort);
+        } else {
+            if (cfg.mbSerial.trimmed().isEmpty()) {
+                *error = QStringLiteral("Chưa chọn cổng USB của MainBoard");
+                return false;
+            }
+            auto *port = new QSerialPort(cfg.mbSerial.trimmed());
+            m_dev.reset(port);
+            m_serial = port;
+            port->setBaudRate(115200); // USB CDC: any value
+            if (!port->open(QIODevice::ReadWrite)) {
+                *error = QStringLiteral("Không mở được %1 — %2").arg(cfg.mbSerial, port->errorString());
+                drop();
+                return false;
+            }
+            port->setDataTerminalReady(true);
+            m_desc = QStringLiteral("MainBoard USB %1").arg(cfg.mbSerial.trimmed());
+        }
+
+        // hand-over: "cb on" -> "OK cb on wifi|usb"
+        m_rx.clear();
+        m_text.clear();
+        m_early.clear();
+        m_lostWhy.clear();
+        m_dev->write("cb on\n");
+        m_dev->waitForBytesWritten(200);
+        QElapsedTimer t;
+        t.start();
+        bool ok = false;
+        QString refused;
+        while (!ok && refused.isEmpty() && t.elapsed() < 1500) {
+            m_dev->waitForReadyRead(50);
+            for (const QByteArray &line : takeLines()) {
+                if (line.startsWith("OK cb on")) {
+                    ok = true;
+                    m_mode = QString::fromUtf8(line.mid(9)).trimmed();
+                } else if (line.startsWith("ERR") && !ok) {
+                    refused = QString::fromUtf8(line);
+                } else {
+                    keep(line, &m_early);
+                }
+            }
+            if (m_tcp && m_tcp->state() != QAbstractSocket::ConnectedState)
+                break;
+        }
+        if (!ok) {
+            *error = refused.isEmpty()
+                ? QStringLiteral("%1: không trả lời `cb on` (cần firmware MainBoard mbtest-0.4 trở lên)").arg(m_desc)
+                : QStringLiteral("%1 từ chối `cb on`: %2 (cần firmware mbtest-0.4 trở lên)").arg(m_desc, refused);
+            drop();
+            return false;
+        }
+        if (!m_mode.isEmpty())
+            m_desc += QStringLiteral(" (cb %1)").arg(m_mode);
+        m_lastRx.start();
+        m_lastPing.invalidate();
+        return true;
+    }
+
+    void close() override
+    {
+        if (!m_dev)
+            return;
+        if (m_lostWhy.isEmpty() && m_dev->isOpen()) {
+            // the MainBoard sends D to 0x200, stops CAN and the bridge
+            m_dev->write("cb off\n");
+            m_dev->waitForBytesWritten(300);
+            QElapsedTimer t;
+            t.start();
+            bool done = false;
+            while (!done && t.elapsed() < 600) {
+                m_dev->waitForReadyRead(50);
+                for (const QByteArray &line : takeLines())
+                    if (line.startsWith("OK cb off"))
+                        done = true;
+            }
+            if (m_tcp) {
+                m_tcp->disconnectFromHost();
+                if (m_tcp->state() != QAbstractSocket::UnconnectedState)
+                    m_tcp->waitForDisconnected(300);
+            }
+        }
+        drop();
+    }
+
+    bool write(const CanV1::Frame &f, QString *error) override
+    {
+        if (!m_dev || !m_lostWhy.isEmpty())
+            return false;
+        if (f.ext || f.id > 0x7FF) {
+            *error = QStringLiteral("CAN qua MainBoard chỉ gửi được ID 11 bit (0x%1)").arg(f.id, 0, 16);
+            return false;
+        }
+        if (f.data.size() > 64) {
+            *error = QStringLiteral("Khung dài hơn 64 byte");
+            return false;
+        }
+        return put(CanBridge::encode(f), error);
+    }
+
+    void read(QVector<CanV1::Frame> &out) override
+    {
+        if (!m_dev)
+            return;
+        if (!m_early.isEmpty()) {
+            out << m_early;
+            m_early.clear();
+        }
+        for (const QByteArray &line : takeLines())
+            keep(line, &out);
+        if (!m_lostWhy.isEmpty())
+            return;
+        // keep-alive: the MainBoard answers "pong"; STATUS at 50 Hz normally keeps the link busy anyway
+        if (m_lastRx.elapsed() >= 1000 && (!m_lastPing.isValid() || m_lastPing.elapsed() >= 1000)) {
+            QString err;
+            put("ping\n", &err);
+            m_lastPing.start();
+        }
+        if (m_tcp && m_tcp->state() != QAbstractSocket::ConnectedState)
+            m_lostWhy = QStringLiteral("MainBoard đóng kết nối TCP");
+        else if (m_serial && (!m_serial->isOpen() || m_serial->error() == QSerialPort::ResourceError))
+            m_lostWhy = QStringLiteral("mất cổng USB %1").arg(m_serial->portName());
+        else if (m_lastRx.elapsed() > m_silenceMs)
+            m_lostWhy = QStringLiteral("%1 ms không nhận được byte nào").arg(m_silenceMs);
+    }
+
+    void readText(QStringList &out) override
+    {
+        out << m_text;
+        m_text.clear();
+    }
+
+    bool writeText(const QString &line, QString *error) override
+    {
+        if (!m_dev || !m_lostWhy.isEmpty()) {
+            *error = QStringLiteral("MainBoard chưa kết nối");
+            return false;
+        }
+        return put(line.trimmed().toUtf8() + '\n', error);
+    }
+
+    bool lost(QString *why) override
+    {
+        if (m_lostWhy.isEmpty())
+            return false;
+        *why = m_lostWhy;
+        return true;
+    }
+
+    QString description() const override { return m_desc; }
+
+private:
+    bool put(const QByteArray &bytes, QString *error)
+    {
+        if (m_dev->write(bytes) != bytes.size()) {
+            *error = m_dev->errorString();
+            return false;
+        }
+        if (m_tcp)
+            m_tcp->flush();
+        else if (m_serial)
+            m_serial->flush();
+        return true;
+    }
+
+    // complete lines received so far, without CR / LF
+    QList<QByteArray> takeLines()
+    {
+        QList<QByteArray> lines;
+        if (!m_dev || !m_dev->isOpen())
+            return lines;
+        const QByteArray in = m_dev->readAll();
+        if (!in.isEmpty()) {
+            m_rx += in;
+            m_lastRx.start();
+        }
+        int nl;
+        while ((nl = m_rx.indexOf('\n')) >= 0) {
+            QByteArray line = m_rx.left(nl);
+            m_rx.remove(0, nl + 1);
+            while (line.endsWith('\r'))
+                line.chop(1);
+            if (!line.isEmpty())
+                lines << line;
+        }
+        if (m_rx.size() > 4096) // no newline in 4 KB: not our protocol, drop
+            m_rx.clear();
+        return lines;
+    }
+
+    // a received line: a frame, or MainBoard text ("pong" is only the keep-alive)
+    void keep(const QByteArray &line, QVector<CanV1::Frame> *frames)
+    {
+        if (CanBridge::isFrameLine(line)) {
+            CanV1::Frame f;
+            if (CanBridge::decode(line, &f))
+                *frames << f;
+            else
+                m_text << QStringLiteral("ERR dòng C không đọc được: ") + QString::fromUtf8(line.left(80));
+            return;
+        }
+        if (line == "pong")
+            return;
+        m_text << QString::fromUtf8(line);
+    }
+
+    void drop()
+    {
+        if (m_dev && m_dev->isOpen())
+            m_dev->close();
+        m_tcp = nullptr;
+        m_serial = nullptr;
+        m_dev.reset();
+    }
+
+    std::unique_ptr<QIODevice> m_dev;
+    QTcpSocket *m_tcp = nullptr;
+    QSerialPort *m_serial = nullptr;
+    QByteArray m_rx;
+    QStringList m_text;
+    QVector<CanV1::Frame> m_early;
+    QElapsedTimer m_lastRx, m_lastPing;
+    QString m_lostWhy;
+    QString m_desc;
+    QString m_mode;
+    int m_silenceMs = 3000;
 };
 
 // ---------------------------------------------------------------------------
@@ -439,5 +746,7 @@ std::unique_ptr<CanBackend> createCanBackend(int backend)
 {
     if (backend == CanConfig::Udp)
         return std::make_unique<UdpBackend>();
+    if (backend == CanConfig::MbWifi || backend == CanConfig::MbUsb)
+        return std::make_unique<MbBridgeBackend>();
     return std::make_unique<WaveshareBackend>();
 }

@@ -26,10 +26,13 @@ public slots:
     void start(const CanConfig &cfg);
     void stop();
     void send(const CanV1::Frame &f);
+    void sendLine(const QString &line); // MainBoard bridge: a line for the MainBoard CLI
 
 signals:
     void opened(bool ok, const QString &error, const QString &description);
     void closed();
+    void text(const QStringList &lines);   // MainBoard bridge: its own lines
+    void lost(const QString &why);         // MainBoard bridge: link gone, backend already closed
     void received(const QVector<CanV1::Frame> &frames);
     void sent(const QVector<CanV1::Frame> &frames);
     void failed(const QString &error);
@@ -145,6 +148,11 @@ class CanBus : public QObject
     Q_PROPERTY(bool termination READ termination WRITE setTermination NOTIFY settingsChanged)
     Q_PROPERTY(QString udpHost READ udpHost WRITE setUdpHost NOTIFY settingsChanged)
     Q_PROPERTY(int udpPort READ udpPort WRITE setUdpPort NOTIFY settingsChanged)
+    Q_PROPERTY(QString mbHost READ mbHost WRITE setMbHost NOTIFY settingsChanged)
+    Q_PROPERTY(int mbPort READ mbPort WRITE setMbPort NOTIFY settingsChanged)
+    Q_PROPERTY(QString mbSerial READ mbSerial WRITE setMbSerial NOTIFY settingsChanged)
+    Q_PROPERTY(bool bridge READ bridge NOTIFY settingsChanged)
+    Q_PROPERTY(int reconnects READ reconnects NOTIFY statsChanged)
     Q_PROPERTY(bool connected READ connected NOTIFY connectedChanged)
     Q_PROPERTY(bool busy READ busy NOTIFY connectedChanged)
     Q_PROPERTY(QString errorString READ errorString NOTIFY errorChanged)
@@ -182,9 +190,17 @@ public:
     void setUdpHost(const QString &h);
     int udpPort() const { return m_cfg.udpPort; }
     void setUdpPort(int p);
+    QString mbHost() const { return m_cfg.mbHost; }
+    void setMbHost(const QString &h);
+    int mbPort() const { return m_cfg.mbPort; }
+    void setMbPort(int p);
+    QString mbSerial() const { return m_cfg.mbSerial; }
+    void setMbSerial(const QString &p);
+    bool bridge() const { return m_cfg.isBridge(); }
+    int reconnects() const { return m_reconnects; }
 
     bool connected() const { return m_connected; }
-    bool busy() const { return m_opening; }
+    bool busy() const { return m_opening || m_retry.isActive(); }
     QString errorString() const { return m_error; }
     QString description() const { return m_desc; }
     double rxFramesPerSec() const { return m_rxRate; }
@@ -210,6 +226,8 @@ public:
     void sendPosAll(const QVector<double> &deg);
     // 0x000: every motor off now
     Q_INVOKABLE bool estop();
+    // MainBoard bridge only: one line for the MainBoard's own CLI (console "@MB <line>")
+    bool sendBridgeLine(const QString &line);
 
     // tests: a bus without a worker; frames sent are kept, injectFrame() acts as received
     void openVirtual();
@@ -225,12 +243,18 @@ signals:
     void startWorker(const CanConfig &cfg);
     void stopWorker();
     void transmit(const CanV1::Frame &f);
+    void transmitLine(const QString &line);
+    // MainBoard bridge: a line the MainBoard printed / a line we sent to it
+    void bridgeText(const QString &line);
+    void bridgeSent(const QString &line);
 
 private:
     void onOpened(bool ok, const QString &error, const QString &description);
     void onClosed();
     void onReceived(const QVector<CanV1::Frame> &frames);
     void onSent(const QVector<CanV1::Frame> &frames);
+    void onLost(const QString &why);
+    void retry();
     void dispatch(const CanV1::Frame &f);
     bool queue(const CanV1::Frame &f);
     void flushPos();
@@ -250,6 +274,11 @@ private:
     bool m_connected = false;
     bool m_opening = false;
     bool m_virtual = false;
+    // MainBoard bridge: reconnect after a lost link until Disconnect
+    bool m_autoReconnect = false;
+    bool m_reopening = false;
+    int m_reconnects = 0;
+    QTimer m_retry;
     QVector<CanV1::Frame> m_virtualSent;
     QString m_error;
     QString m_desc;

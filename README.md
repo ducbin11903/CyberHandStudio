@@ -42,6 +42,8 @@ Mọi thao tác quy về lệnh CLI hiện có của firmware (`e d x o g p t v 
   Module thật: vào WiFi `CyberHand-XXXX` (mật khẩu `cyberhand`), địa chỉ `192.168.4.1` : `8888`.
 - CAN (fw 0.11): `python tools/fw_sim.py --can-udp 7470`, app: Communication → Kết nối → CAN → adapter "Ảo (UDP)" → Connect.
   Adapter thật Waveshare USB-CAN-FD: `ControlCANFD.dll` đã kèm trong bản build.
+- CAN qua MainBoard (fw mbtest-0.4): `python tools/fw_sim.py --mb-bridge 8888`, app: CAN → adapter "MainBoard qua WiFi"
+  → `127.0.0.1` : `8888` → Connect. Board thật: `192.168.4.1:8888` (hoặc IP router), hoặc "MainBoard qua USB" + cổng COM.
 - Stream: `python tools/stream_demo.py` rồi vào Stream → Start.
 
 ## Build

@@ -152,8 +152,9 @@ void MacroRunner::next()
         if (line.isEmpty() || line.startsWith(QLatin1Char('#')))
             continue;
 
-        // "@U7 s" is a command for one MCU (fw 0.8 link / 2 ports), not a macro directive
-        static const QRegularExpression reMcu(QStringLiteral("^@U\\d+\\s"), QRegularExpression::CaseInsensitiveOption);
+        // "@U7 s" is a command for one MCU (fw 0.8 link / 2 ports), "@MB cb" one for the MainBoard (CAN bridge),
+        // not a macro directive
+        static const QRegularExpression reMcu(QStringLiteral("^@(U\\d+|MB)\\s"), QRegularExpression::CaseInsensitiveOption);
         if (!line.startsWith(QLatin1Char('@')) || reMcu.match(line).hasMatch()) {
             if (!m_ctrl->send(line)) {
                 finish(tr("Lỗi ở dòng %1 (chưa kết nối?)").arg(lineNo + 1));

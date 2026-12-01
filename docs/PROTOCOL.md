@@ -213,6 +213,35 @@ Khung FD chỉ có độ dài 0–8, 12, 16, 20, 24, 32, 48, 64: phần thiếu 
 `"CF"` u8 flags (b0 FD, b1 BRS, b2 EXT) u8 len u32 id (LE) data[len]. Sim học địa chỉ app từ datagram đầu tiên;
 lệnh thử `simdrop <n>` làm STATUS kế tiếp nhảy seq n (kiểm tra bộ đếm mất khung).
 
+## CAN qua MainBoard (fw mbtest-0.4, `cb on`)
+
+MainBoard làm adapter CAN: chuyển nguyên khung CAN FD lên xuống dưới dạng dòng text, qua TCP 8888 (module WiFi) hoặc
+USB CDC của MainBoard. App dùng nguyên chế độ CAN v1 ở trên, chỉ thay lớp vận chuyển.
+
+| Hướng | Dòng | |
+|---|---|---|
+| app → MB | `C <id> [data]` | 11 bit, 1–3 chữ số hex; data hex liền ≤ 64 byte; FD + BRS. Đúng thì không trả lời, sai `ERR C: …` |
+| MB → app | `C <ID> <DATA>` | hex hoa, độ dài FD đã đệm. TEXT bỏ byte 0x00 như CAN |
+| MB → app | dòng khác | text của MainBoard: `OK …`, `ERR …`, `pong`, `FAULT:`, `LINK:`, `CAN:` |
+
+Qua USB, MB → app kết thúc `\r\n` (app bỏ `\r`).
+
+**App** — Communication → Kết nối → CAN → adapter **MainBoard qua WiFi** (host:port) hoặc **MainBoard qua USB** (cổng COM);
+`CyberHandStudio --can mb:192.168.4.1:8888` / `--can mb:usb:COM7`.
+1. Mở TCP / cổng COM, gửi `cb on`, chờ `OK cb on wifi|usb` (1.5 s). Không có hoặc `ERR` → báo lỗi, không nối lại.
+2. HB `C 080 <seq>` mỗi 100 ms từ luồng CAN của app (MainBoard không phát HB thay app ở chế độ cầu).
+3. Như CAN: `i`, `canlog 50` tới từng node; lệnh khớp → 0x200+n, cả tay → 0x200, POS_ALL 0x100, E-STOP 0x000.
+4. Disconnect: `D` tới 0x200 → `cb off` (chờ `OK cb off` ≤ 0.6 s) → đóng.
+5. 1 s chưa nhận gì → `ping` (MainBoard trả `pong`, app ẩn). 3 s không nhận byte nào, TCP đóng, mất cổng USB → mất link:
+   MCB tự tắt motor sau 300 ms (flt 8); app báo lỗi và nối lại mỗi 2 s (lặp lại bước 1–3) tới khi bấm Disconnect.
+- Dòng text của MainBoard hiện trong Console với nguồn **MB** (`ERR` / `FAULT` màu đỏ).
+- `@MB <lệnh>` trong Console hoặc macro → gửi thẳng cho MainBoard (`@MB cb`, `@MB tact on`). Không gõ `@MB cb off`
+  / `@MB wifi off` khi đang dùng cầu: link sẽ mất.
+- Chỉ ID 11 bit; khung CAN cổ điển gửi tay trong CAN monitor cũng đi FD + BRS.
+
+**Thử không cần phần cứng**: `python tools/fw_sim.py --mb-bridge 8888` (TCP) hoặc `--mb-bridge pty` (in ra /dev/pts/N),
+2 node MCB phía sau. Lệnh sim qua `@MB`: `simsilent <s>` (im s giây → app phải nối lại), `simclose` (đóng TCP).
+
 ## WiFi (MainBoard, ESP32-S2 bridge)
 
 ESP32-S2-WROOM-1 trên MainBoard là cầu nối trong suốt TCP ↔ UART (921600) tới MCU3: byte nào đi byte đó.

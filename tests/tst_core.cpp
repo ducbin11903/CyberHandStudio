@@ -1107,6 +1107,46 @@ private slots:
         QVERIFY(back.fd && back.brs);
     }
 
+    void canBridgeLines()
+    {
+        // MainBoard bridge (mbtest-0.4): the examples of CyberHand_CAN_Bridge_WiFi_2026-12-01
+        CanV1::Frame f;
+        f.id = CanV1::IdHostHb;
+        f.data = QByteArray(1, char(5));
+        QCOMPARE(CanBridge::encode(f), QByteArray("C 080 05\n"));
+        f.id = CanV1::IdEStop;
+        f.data.clear();
+        QCOMPARE(CanBridge::encode(f), QByteArray("C 000\n"));
+        const QVector<CanV1::Frame> t = CanV1::encodeText(1, QStringLiteral("i"));
+        QCOMPARE(t.size(), 1);
+        QCOMPARE(CanBridge::encode(t[0]), QByteArray("C 201 69\n")); // CMD_TEXT = one line, no LF needed
+        QVector<double> q(6, qQNaN());
+        q[2] = 45.0;
+        f.id = CanV1::IdPosAll;
+        f.data = CanV1::encodePosAll(q);
+        QCOMPARE(CanBridge::encode(f), QByteArray("C 100 FF7FFF7F9411FF7FFF7FFF7F\n"));
+
+        CanV1::Frame r;
+        QVERIFY(CanBridge::isFrameLine("C 281 4F4B"));
+        QVERIFY(!CanBridge::isFrameLine("CAN: bus-off"));
+        QVERIFY(CanBridge::decode("C 281 4F4B2063616E6C6F672035300A", &r));
+        QCOMPARE(r.id, quint32(0x281));
+        QCOMPARE(r.data, QByteArray("OK canlog 50\n"));
+        QVERIFY(r.fd && r.brs && !r.ext);
+        QVERIFY(CanBridge::decode("C 000", &r));
+        QCOMPARE(r.id, quint32(0));
+        QVERIFY(r.data.isEmpty());
+        QVERIFY(CanBridge::decode("C 301 " + QByteArray(64, '\x11').toHex().toUpper(), &r));
+        QCOMPARE(r.data.size(), 64);
+        QVERIFY(CanBridge::decode("C 2a1 0a", &r)); // lower case accepted
+        QCOMPARE(r.id, quint32(0x2A1));
+        QVERIFY(!CanBridge::decode("C 1000 00", &r));   // > 3 digits
+        QVERIFY(!CanBridge::decode("C 281 4F4", &r));    // odd hex
+        QVERIFY(!CanBridge::decode("C 281 4G", &r));     // not hex
+        QVERIFY(!CanBridge::decode("C 281 " + QByteArray(130, 'A'), &r)); // > 64 bytes
+        QVERIFY(!CanBridge::decode("C 281 00 11", &r));  // extra field
+    }
+
     void canHandOverBus()
     {
         QTemporaryDir dir;
