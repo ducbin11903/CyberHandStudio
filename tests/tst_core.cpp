@@ -26,6 +26,8 @@
 #include "core/Trajectory.h"
 #include "core/Updater.h"
 #include "core/TcpLink.h"
+#include "core/Tactile.h"
+#include "core/LiveSeries.h"
 #include <QTcpServer>
 #include <QTcpSocket>
 
@@ -1145,6 +1147,194 @@ private slots:
         QVERIFY(!CanBridge::decode("C 281 4G", &r));     // not hex
         QVERIFY(!CanBridge::decode("C 281 " + QByteArray(130, 'A'), &r)); // > 64 bytes
         QVERIFY(!CanBridge::decode("C 281 00 11", &r));  // extra field
+    }
+
+    void tactileLines()
+    {
+        // examples of CyberHand_Tactile_App_2026-12-05 (MainBoard mbtest-0.5)
+        Tactile::Pxs s;
+        QVERIFY(Tactile::parsePxs("PXS,ready,4,4,2500,1", &s));
+        QCOMPARE(s.state, QStringLiteral("ready"));
+        QCOMPARE(s.seen, 4);
+        QCOMPARE(s.zero, 4);
+        QCOMPARE(s.spiKhz, 2500);
+        QVERIFY(s.powerOk);
+        QVERIFY(Tactile::parsePxs("PXS,off,0,0,2500,0", &s));
+        QVERIFY(!s.powerOk);
+        QVERIFY(!Tactile::parsePxs("PXF,1,2,3", &s));
+
+        Tactile::Pxf f;
+        QVERIFY(Tactile::parsePxf("PXF,63005,120,4,4,,,,,,,-42,-6,2,,,,,,,,,", &f));
+        QCOMPARE(f.ms, qint64(63005));
+        QCOMPARE(f.seq, 120);
+        QCOMPARE(f.ok, 4);
+        QVERIFY(!f.has[0] && !f.has[1] && f.has[2] && !f.has[3]);
+        QCOMPARE(f.f[2][0], -4.2);
+        QCOMPARE(f.f[2][1], -0.6);
+        QCOMPARE(f.f[2][2], 0.2);
+        QVERIFY(!Tactile::parsePxf("PXF,63005,120,4,4,1,2,3", &f)); // too short
+
+        QStringList fz;
+        for (int i = 0; i < 52; ++i)
+            fz << QString::number(i);
+        Tactile::Pxt t;
+        QVERIFY(Tactile::parsePxt("PXT,3,1000," + fz.join(','), &t));
+        QCOMPARE(t.code, 3);
+        QVERIFY(!t.xyz);
+        QCOMPARE(t.v.size(), 52);
+        QCOMPARE(t.v[51], 51);
+        QStringList xyz;
+        for (int i = 0; i < 52; ++i)
+            xyz << QString::number(-i % 128) << QString::number(i % 100) << QString::number(i * 2);
+        QVERIFY(Tactile::parsePxt("PXT3,6,1000," + xyz.join(','), &t));
+        QVERIFY(t.xyz);
+        QCOMPARE(t.code, 6);
+        QCOMPARE(t.v.size(), 156);
+        QCOMPARE(t.v[3 * 10 + 2], 20);
+        QVERIFY(!Tactile::parsePxt("PXT,7,1000," + fz.join(','), &t));   // code 1..6
+        QVERIFY(!Tactile::parsePxt("PXT3,3,1000," + fz.join(','), &t));  // 52 values is not PXT3
+
+        QCOMPARE(Tactile::scaleColor(0).name(), QStringLiteral("#00ff00"));
+        QCOMPARE(Tactile::scaleColor(1).name(), QStringLiteral("#cd0000"));
+    }
+
+    void tactileModelFlow()
+    {
+        TactileModel m;
+        QStringList sent;
+        m.setSender([&sent](const QString &c) { sent << c; return true; });
+        QVERIFY(!m.handleLine("ID: CyberHand-MB fw mbtest-0.5"));
+        m.setAvailable(true, true);
+        QCOMPARE(sent, QStringList{"px st"});
+        QVERIFY(!m.handleLine("PXS,off,0,0,2500,1"));
+        QCOMPARE(m.state(), QStringLiteral("off"));
+
+        sent.clear();
+        m.powerOn();
+        QCOMPARE(sent, (QStringList{"px on", "px stream 50"}));
+        m.handleLine("OK px on (ready sau 9000 ms)");
+        QVERIFY(m.readyIn() > 8.5 && m.readyIn() <= 9.0);
+        m.handleLine("PXS,ready,4,0,2500,1");
+        QVERIFY(m.readyIn() < 0);
+        QVERIFY(m.needZero());
+        QCOMPARE(sent.size(), 2); // stream already asked for
+
+        // stream lines are parsed and hidden from the console
+        QVERIFY(m.handleLine("PXF,100,1,4,0,,,,,,,10,-5,35,,,,,,,,,"));
+        double fx, fy, fz;
+        QVERIFY(m.force(3, &fx, &fy, &fz));
+        QCOMPARE(fz, 3.5);
+        QVERIFY(!m.force(1, &fx, &fy, &fz));
+        QVERIFY(m.series()->channelNames().contains("S3 Fz"));
+        m.handleLine("PXF,120,4,4,4,,,,,,,10,-5,35,,,,,,,,,"); // seq 1 -> 4: 2 lines lost, zero mask from PXF
+        QCOMPARE(m.pxfLost(), 2);
+        QVERIFY(!m.needZero());
+
+        // fingertip colour: code 3 -> finger M by default
+        m.setTipMaxN(7.0);
+        QTest::qWait(150);
+        QVERIFY(m.fingerColors().contains("M"));
+        m.setFinger(3, QString());
+        QVERIFY(m.fingerColors().isEmpty());
+
+        // taxels of one sensor
+        sent.clear();
+        m.setSelected(3);
+        m.setDetail(true);
+        QCOMPARE(sent, QStringList{"px tax 3 20 xyz"}); // over WiFi at most 20 Hz
+        m.setTaxHz(50);
+        QCOMPARE(sent.last(), QStringLiteral("px tax 3 20 xyz"));
+        QStringList xyz;
+        for (int i = 0; i < 52; ++i)
+            xyz << "1" << "-2" << QString::number(i);
+        QVERIFY(m.handleLine("PXT3,3,1000," + xyz.join(',')));
+        QCOMPARE(m.taxCode(), 3);
+        QCOMPARE(m.taxelValues().size(), 156);
+        QCOMPARE(m.taxelValues()[3 * 51 + 2], 51.0);
+        m.setShowLines(true);
+        QVERIFY(!m.handleLine("PXT3,3,1000," + xyz.join(',')));
+
+        // Disconnect: stop what we started
+        sent.clear();
+        m.stopStreams();
+        QCOMPARE(sent, (QStringList{"px stream 0", "px tax 0"}));
+        QVERIFY(!m.detail());
+        m.setAvailable(false, false);
+        QCOMPARE(m.state(), QString());
+    }
+
+    void tactileThroughAppCore()
+    {
+        // 1 port to the MainBoard USB: ID line -> tactile available, PX stream lines kept out of the console,
+        // recording gets S1_fx .. S6_fz
+        QTemporaryDir dir;
+        AppCore core(dir.path());
+        TactileModel *tac = core.tactile();
+        core.link()->openVirtual();
+        QVERIFY(!tac->available());
+        core.link()->injectLine(QStringLiteral("ID: CyberHand-MB fw mbtest-0.5 sys=80000000"));
+        QVERIFY(tac->available());
+        QVERIFY(!tac->overWifi());
+        core.link()->injectLine(QStringLiteral("PXS,ready,4,4,2500,1"));
+        QCOMPARE(tac->state(), QStringLiteral("ready"));
+        const int before = core.console()->rowCount();
+        core.link()->injectLine(QStringLiteral("PXF,100,1,4,4,,,,,,,10,-5,35,,,,,,,,,"));
+        QCOMPARE(core.console()->rowCount(), before); // hidden
+        double fx, fy, fz;
+        QVERIFY(tac->force(3, &fx, &fy, &fz));
+        QCOMPARE(fz, 3.5);
+
+        const QString file = dir.filePath(QStringLiteral("tact.csv"));
+        QVERIFY(core.recorder()->start(file));
+        const QStringList h = core.recorder()->header();
+        QVERIFY(h.contains(QStringLiteral("S3_fz")));
+        core.link()->injectLine(QStringLiteral("en:1,duty:0,out:0,i_mA:0,flt:0,diag:1,pos:0,tgt:0,vel:0,mode:0"));
+        core.recorder()->stop();
+        QFile f(file);
+        QVERIFY(f.open(QIODevice::ReadOnly | QIODevice::Text));
+        const QStringList lines = QString::fromUtf8(f.readAll()).split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+        const QStringList row = lines.last().split(QLatin1Char(','));
+        QCOMPARE(row[h.indexOf(QStringLiteral("S3_fz"))], QStringLiteral("3.5"));
+        QVERIFY(row[h.indexOf(QStringLiteral("S1_fz"))].isEmpty());
+
+        core.link()->close();
+        QVERIFY(!tac->available());
+    }
+
+    void tactileMapInterp()
+    {
+        // stand-in pad (the vendor map is not in the repo): 52 taxels on a 4 x 13 grid, 3 mm apart
+        QJsonArray taxels;
+        for (int i = 0; i < 52; ++i)
+            taxels.append(QJsonObject{{"idx", i},
+                                      {"pos", QJsonArray{(i % 4) * 3.0, (i / 4) * 3.0, 2.0}},
+                                      {"R", QJsonArray{1, 0, 0, 0, 1, 0, 0, 0, 1}}});
+        QTemporaryDir dir;
+        const QString path = dir.filePath("pad.json");
+        QFile f(path);
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write(QJsonDocument(QJsonObject{{"taxels", taxels}}).toJson());
+        f.close();
+        Tactile::TaxelMap map;
+        QString err;
+        QVERIFY2(map.load(path, &err), qPrintable(err));
+        QVERIFY(map.valid());
+        QVERIFY(!map.interpFromFile);
+        QVERIFY(map.interp.size() > 300);
+        for (const Tactile::TaxelMap::Interp &p : map.interp) {
+            double sum = 0;
+            for (double w : p.w)
+                sum += w;
+            QVERIFY(qAbs(sum - 1.0) < 1e-9);
+            QVERIFY(p.x >= -1e-9 && p.x <= 9 + 1e-9 && p.y >= -1e-9 && p.y <= 36 + 1e-9);
+        }
+        QJsonArray bad = taxels;
+        bad.removeLast();
+        QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        f.write(QJsonDocument(QJsonObject{{"taxels", bad}}).toJson());
+        f.close();
+        QVERIFY(!map.load(path, &err));
+        QVERIFY(err.contains("52"));
     }
 
     void canHandOverBus()

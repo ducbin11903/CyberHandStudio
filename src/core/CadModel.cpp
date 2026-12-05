@@ -196,6 +196,11 @@ int CadModel::meshLink(int mesh) const
     return (mesh >= 0 && mesh < m_meshes.size()) ? m_meshes[mesh].link : 0;
 }
 
+QString CadModel::meshLinkName(int mesh) const
+{
+    return (mesh >= 0 && mesh < m_meshes.size()) ? m_links.value(m_meshes[mesh].link) : QString();
+}
+
 QColor CadModel::meshColor(int mesh) const
 {
     return (mesh >= 0 && mesh < m_meshes.size()) ? m_meshes[mesh].color : QColor(0xD6, 0xD6, 0xD6);

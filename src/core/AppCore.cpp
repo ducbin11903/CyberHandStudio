@@ -2,6 +2,7 @@
 
 #include "LineParser.h"
 #include "PlotItem.h"
+#include "TaxelView.h"
 
 #include <QCoreApplication>
 #include <QDir>
@@ -49,6 +50,8 @@ AppCore::AppCore(const QString &configDir, QObject *parent)
     m_board = new BoardMonitor(m_ctrl, this);
     m_events = new EventLog(this);
     m_recorder = new Recorder(m_hand, m_telemetry, m_board, this);
+    m_tactile = new TactileModel(this);
+    m_recorder->setTactile(m_tactile);
 
     QString dir = configDir;
     if (dir.isEmpty())
@@ -118,6 +121,8 @@ AppCore::AppCore(const QString &configDir, QObject *parent)
     });
     // CAN through the MainBoard: what the MainBoard itself prints / what we typed for it (@MB)
     connect(m_can, &CanBus::bridgeText, this, [this](const QString &line) {
+        if (m_tactile->handleLine(line))
+            return; // tactile stream line (PXF / PXT / PXT3), not for the console
         if (line.startsWith(QLatin1String("ERR")) || line.startsWith(QLatin1String("FAULT")))
             m_console->append(ConsoleModel::Error, line, QStringLiteral("MB"));
         else
@@ -126,6 +131,33 @@ AppCore::AppCore(const QString &configDir, QObject *parent)
     connect(m_can, &CanBus::bridgeSent, this, [this](const QString &line) {
         m_console->onSent(line, false, QStringLiteral("MB"));
     });
+
+    // tactile sensors behind the MainBoard: `px ...` on whichever link reaches it
+    m_tactile->setSender([this](const QString &cmd) -> bool {
+        if (m_ctrl->useCan())
+            return m_can->sendBridgeLine(cmd);
+        Transport *l = m_ctrl->useWifi() ? static_cast<Transport *>(m_wifi) : static_cast<Transport *>(m_link);
+        return l->connected() && l->sendLine(cmd);
+    });
+    connect(m_tactile, &TactileModel::message, this, [this](const QString &text, bool error) {
+        if (error)
+            m_console->error(text);
+        else
+            m_console->info(text);
+    });
+    connect(m_can, &CanBus::connectedChanged, this, &AppCore::updateTactileLink);
+    connect(m_can, &CanBus::settingsChanged, this, &AppCore::updateTactileLink);
+    for (Transport *t : {static_cast<Transport *>(m_wifi), static_cast<Transport *>(m_link)})
+        connect(t, &Transport::connectedChanged, this, [this, t]() {
+            if (!t->connected())
+                m_mbOnLink = false;
+            updateTactileLink();
+        });
+    connect(m_ctrl, &HandController::dualPortChanged, this, [this]() {
+        m_mbOnLink = false;
+        updateTactileLink();
+    });
+    m_tactile->loadMap();
     // STATUS -> log line: the main joint's block becomes the head channels
     m_can->setHeadJoint(m_hand->benchJoint() + 1);
     connect(m_hand, &HandModel::benchJointChanged, this, [this]() { m_can->setHeadJoint(m_hand->benchJoint() + 1); });
@@ -247,6 +279,7 @@ void AppCore::registerQmlTypes()
     const char *uri = "CyberHand.Core";
     qmlRegisterSingletonInstance(uri, 1, 0, "Core", this);
     qmlRegisterType<PlotItem>(uri, 1, 0, "PlotItem");
+    qmlRegisterType<TaxelView>(uri, 1, 0, "TaxelView");
     const QString why = QStringLiteral("owned by Core");
     qmlRegisterUncreatableType<Transport>(uri, 1, 0, "Transport", why);
     qmlRegisterUncreatableType<SerialLink>(uri, 1, 0, "SerialLink", why);
@@ -261,6 +294,7 @@ void AppCore::registerQmlTypes()
     qmlRegisterUncreatableType<HandController>(uri, 1, 0, "HandController", why);
     qmlRegisterUncreatableType<PlotSource>(uri, 1, 0, "PlotSource", why);
     qmlRegisterUncreatableType<LiveSeries>(uri, 1, 0, "LiveSeries", why);
+    qmlRegisterUncreatableType<TactileModel>(uri, 1, 0, "TactileModel", why);
     qmlRegisterUncreatableType<Trajectory>(uri, 1, 0, "Trajectory", why);
     qmlRegisterUncreatableType<TimelineModel>(uri, 1, 0, "TimelineModel", why);
     qmlRegisterUncreatableType<Player>(uri, 1, 0, "Player", why);
@@ -341,6 +375,7 @@ bool AppCore::toggleConnection()
 {
     if (m_ctrl->connected() || m_can->busy() || m_wifi->busy()) {
         // Disconnect: stop what is streaming and bring every motor to duty 0 first
+        m_tactile->stopStreams();
         m_player->pause();
         m_ctrl->stopAll();
         m_link->close();
@@ -439,8 +474,33 @@ void AppCore::clearUnreachableFeedback()
             m_hand->joint(i)->clearFeedback();
 }
 
+void AppCore::updateTactileLink()
+{
+    bool on = false, wifi = false;
+    if (m_ctrl->useCan()) {
+        on = m_can->connected() && m_can->bridge();
+        wifi = m_can->backend() == CanConfig::MbWifi;
+    } else if (m_ctrl->useWifi()) {
+        on = m_wifi->connected() && m_mbOnLink;
+        wifi = true;
+    } else if (!m_ctrl->dualPort()) {
+        on = m_link->connected() && m_mbOnLink;
+    }
+    m_tactile->setAvailable(on, wifi);
+}
+
 void AppCore::onLine(int port, const QString &line)
 {
+    // tactile stream lines of the MainBoard (USB / WiFi): parsed, not shown unless asked
+    if (port == 0 && !m_ctrl->useCan()) {
+        if (m_tactile->handleLine(line))
+            return;
+        if (!m_mbOnLink && line.startsWith(QLatin1String("ID:"))
+            && (line.contains(QLatin1String("CyberHand-MB")) || line.contains(QLatin1String("mcu=MB")))) {
+            m_mbOnLink = true;
+            updateTactileLink();
+        }
+    }
     const double t = m_rxClock.isValid() ? m_rxClock.nsecsElapsed() / 1e9 : 0.0;
     QString text = line;
     QString src = rxTag(port);
@@ -970,6 +1030,13 @@ QJsonObject AppCore::collect() const
     o.insert(QStringLiteral("refreshHz"), m_refreshHz);
     o.insert(QStringLiteral("thumbKeys"), 2); // 2: T1 = thumb rotation, T2 = thumb flexion
     o.insert(QStringLiteral("board"), QJsonObject{{QStringLiteral("cells"), m_board->cells()}});
+    o.insert(QStringLiteral("tactile"), QJsonObject{
+        {QStringLiteral("fingers"), QJsonArray::fromStringList(m_tactile->fingers())},
+        {QStringLiteral("streamHz"), m_tactile->streamHz()},
+        {QStringLiteral("taxHz"), m_tactile->taxHz()},
+        {QStringLiteral("xyz"), m_tactile->xyz()},
+        {QStringLiteral("tipMaxN"), m_tactile->tipMaxN()},
+        {QStringLiteral("showLines"), m_tactile->showLines()}});
     o.insert(QStringLiteral("joints"), m_hand->toJson());
     o.insert(QStringLiteral("player"), QJsonObject{
         {QStringLiteral("sendRate"), m_player->sendRate()},
@@ -1013,6 +1080,19 @@ void AppCore::apply(const QJsonObject &o)
             m_ctrl->setConnectionMode(link.value(QStringLiteral("mode")).toInt(0));
         else
             m_ctrl->setDualPort(link.value(QStringLiteral("dual")).toBool(false));
+    }
+    if (o.contains(QStringLiteral("tactile"))) {
+        const QJsonObject tj = o.value(QStringLiteral("tactile")).toObject();
+        QStringList fingers;
+        for (const QJsonValue &v : tj.value(QStringLiteral("fingers")).toArray())
+            fingers << v.toString();
+        if (!fingers.isEmpty())
+            m_tactile->setFingers(fingers);
+        m_tactile->setStreamHz(tj.value(QStringLiteral("streamHz")).toInt(m_tactile->streamHz()));
+        m_tactile->setTaxHz(tj.value(QStringLiteral("taxHz")).toInt(m_tactile->taxHz()));
+        m_tactile->setXyz(tj.value(QStringLiteral("xyz")).toBool(m_tactile->xyz()));
+        m_tactile->setTipMaxN(tj.value(QStringLiteral("tipMaxN")).toDouble(m_tactile->tipMaxN()));
+        m_tactile->setShowLines(tj.value(QStringLiteral("showLines")).toBool(m_tactile->showLines()));
     }
     const QJsonObject cj = o.value(QStringLiteral("can")).toObject();
     if (!cj.isEmpty() && !m_can->connected()) {

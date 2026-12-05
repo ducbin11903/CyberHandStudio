@@ -28,6 +28,7 @@ Thư mục app phải ghi được (đừng giải nén vào Program Files).
 | Live | Đồ thị log firmware theo thời gian thực |
 | Console | Dòng chữ firmware, lệnh đã gửi, ô gửi lệnh có lịch sử |
 | CAN monitor | Khung CAN thô (ID, FD/BRS, hex, giải mã), lọc ID, gửi khung tay |
+| Tactile | 6 cảm biến PaXini qua MainBoard: Bật / Zero / Tắt, lực tổng, 52 điểm kiểu PXSR, biểu đồ, tô màu đầu ngón 3D |
 
 Mọi thao tác quy về lệnh CLI hiện có của firmware (`e d x o g p t v k H z c s l h`). Xem `docs/PROTOCOL.md`.
 
@@ -44,6 +45,8 @@ Mọi thao tác quy về lệnh CLI hiện có của firmware (`e d x o g p t v 
   Adapter thật Waveshare USB-CAN-FD: `ControlCANFD.dll` đã kèm trong bản build.
 - CAN qua MainBoard (fw mbtest-0.4): `python tools/fw_sim.py --mb-bridge 8888`, app: CAN → adapter "MainBoard qua WiFi"
   → `127.0.0.1` : `8888` → Connect. Board thật: `192.168.4.1:8888` (hoặc IP router), hoặc "MainBoard qua USB" + cổng COM.
+- Tactile (MainBoard mbtest-0.5): `python tools/fw_sim.py --mb-bridge 8888 --px-codes 1,2,3,4,5,6`, app: WiFi `127.0.0.1:8888`
+  (hoặc CAN → MainBoard qua WiFi) → mode Tactile → Bật → Zero. Bản đồ 52 điểm: đặt `DP-S2015_taxels52.json` cạnh exe.
 - Stream: `python tools/stream_demo.py` rồi vào Stream → Start.
 
 ## Build

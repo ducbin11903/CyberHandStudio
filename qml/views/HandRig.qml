@@ -10,9 +10,51 @@ Node {
     property color jointColor: "#A9A9A9"
     property real opacity: 1.0
     property bool showWrist: true
+    // tactile: {"T": color, "I": ..., "P": ...} for the fingertips
+    property var tipColors: ({})
 
     function a(i) { var v = angles[i]; return (v === undefined || isNaN(v)) ? 0 : v }
 
+    PrincipledMaterial {
+        id: tipT
+        baseColor: root.tipColors["T"] !== undefined ? root.tipColors["T"] : root.color
+        roughness: 0.55
+        metalness: 0.0
+        opacity: root.opacity
+        alphaMode: root.opacity < 1 ? PrincipledMaterial.Blend : PrincipledMaterial.Opaque
+    }
+    PrincipledMaterial {
+        id: tipI
+        baseColor: root.tipColors["I"] !== undefined ? root.tipColors["I"] : root.color
+        roughness: 0.55
+        metalness: 0.0
+        opacity: root.opacity
+        alphaMode: root.opacity < 1 ? PrincipledMaterial.Blend : PrincipledMaterial.Opaque
+    }
+    PrincipledMaterial {
+        id: tipM
+        baseColor: root.tipColors["M"] !== undefined ? root.tipColors["M"] : root.color
+        roughness: 0.55
+        metalness: 0.0
+        opacity: root.opacity
+        alphaMode: root.opacity < 1 ? PrincipledMaterial.Blend : PrincipledMaterial.Opaque
+    }
+    PrincipledMaterial {
+        id: tipR
+        baseColor: root.tipColors["R"] !== undefined ? root.tipColors["R"] : root.color
+        roughness: 0.55
+        metalness: 0.0
+        opacity: root.opacity
+        alphaMode: root.opacity < 1 ? PrincipledMaterial.Blend : PrincipledMaterial.Opaque
+    }
+    PrincipledMaterial {
+        id: tipP
+        baseColor: root.tipColors["P"] !== undefined ? root.tipColors["P"] : root.color
+        roughness: 0.55
+        metalness: 0.0
+        opacity: root.opacity
+        alphaMode: root.opacity < 1 ? PrincipledMaterial.Blend : PrincipledMaterial.Opaque
+    }
     PrincipledMaterial {
         id: skin
         baseColor: root.color
@@ -60,10 +102,10 @@ Node {
         materials: [shell]
     }
 
-    Finger { x: -27; y: 90; angle: root.a(2); k: 1.0;  material: skin; jointMaterial: jointMat }
-    Finger { x: -9;  y: 92; angle: root.a(3); k: 1.08; material: skin; jointMaterial: jointMat }
-    Finger { x: 9;   y: 90; angle: root.a(4); k: 1.02; material: skin; jointMaterial: jointMat }
-    Finger { x: 27;  y: 85; angle: root.a(5); k: 0.84; width: 14; material: skin; jointMaterial: jointMat }
+    Finger { x: -27; y: 90; angle: root.a(2); k: 1.0;  material: skin; jointMaterial: jointMat; tipMaterial: tipI }
+    Finger { x: -9;  y: 92; angle: root.a(3); k: 1.08; material: skin; jointMaterial: jointMat; tipMaterial: tipM }
+    Finger { x: 9;   y: 90; angle: root.a(4); k: 1.02; material: skin; jointMaterial: jointMat; tipMaterial: tipR }
+    Finger { x: 27;  y: 85; angle: root.a(5); k: 0.84; width: 14; material: skin; jointMaterial: jointMat; tipMaterial: tipP }
 
     // thumb: T1 swings it across the palm (opposition), T2 curls it.
     // Coefficients fitted so that the "Pinch" pose brings the thumb tip to the index tip.
@@ -86,7 +128,7 @@ Node {
                 eulerRotation: Qt.vector3d(root.a(0) * 0.19, 0, -root.a(0) * 0.54)
                 Segment {
                     length: 24; w: 15; h: 13; tip: true
-                    material: skin; jointMaterial: jointMat
+                    material: tipT; jointMaterial: jointMat
                 }
             }
         }

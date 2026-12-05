@@ -11,6 +11,7 @@ Node {
     property real dipCoupling: 0.4
     property Material material
     property Material jointMaterial
+    property Material tipMaterial   // distal segment (tactile colour), null = material
 
     Node {
         eulerRotation.x: -root.angle
@@ -30,7 +31,7 @@ Node {
                 eulerRotation.x: -root.angle * root.dipCoupling
                 Segment {
                     length: 21 * root.k; w: root.width - 2; h: 12; tip: true
-                    material: root.material; jointMaterial: root.jointMaterial
+                    material: root.tipMaterial ? root.tipMaterial : root.material; jointMaterial: root.jointMaterial
                 }
             }
         }

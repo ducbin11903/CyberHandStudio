@@ -1,5 +1,7 @@
 #include "Recorder.h"
 
+#include "Tactile.h"
+
 #include "BoardMonitor.h"
 #include "HandModel.h"
 #include "Telemetry.h"
@@ -38,6 +40,9 @@ QStringList Recorder::header() const
         h << k + QStringLiteral("_mA");
     h << QStringLiteral("en") << QStringLiteral("flt") << QStringLiteral("mode")
       << QStringLiteral("temp") << QStringLiteral("rh") << QStringLiteral("vbat");
+    if (m_withTact)
+        for (int c = 1; c <= Tactile::Sensors; ++c)
+            h << QStringLiteral("S%1_fx").arg(c) << QStringLiteral("S%1_fy").arg(c) << QStringLiteral("S%1_fz").arg(c);
     return h;
 }
 
@@ -64,6 +69,15 @@ QString Recorder::row(double t) const
     r << (m_board->hasTemp() ? QString::number(m_board->temp(), 'f', 1) : QString())
       << (m_board->hasRh() ? QString::number(m_board->rh(), 'f', 1) : QString())
       << (m_board->hasVbat() ? QString::number(m_board->vbat(), 'f', 2) : QString());
+    if (m_withTact) {
+        for (int c = 1; c <= Tactile::Sensors; ++c) {
+            double fx, fy, fz;
+            if (m_tact->force(c, &fx, &fy, &fz))
+                r << QString::number(fx, 'f', 1) << QString::number(fy, 'f', 1) << QString::number(fz, 'f', 1);
+            else
+                r << QString() << QString() << QString();
+        }
+    }
     return r.join(QLatin1Char(','));
 }
 
@@ -90,6 +104,7 @@ bool Recorder::start(const QString &pathOrUrl)
     m_out.setDevice(&m_file);
     m_out << "# CyberHand Studio recording " << QDateTime::currentDateTime().toString(Qt::ISODate)
           << " - deg, mA, temp C, rh %, vbat V\n";
+    m_withTact = m_tact && m_tact->available() && m_tact->hasForceData();
     m_out << header().join(QLatin1Char(',')) << '\n';
     m_rows = 0;
     m_t0 = -1;

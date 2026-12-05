@@ -6,3 +6,5 @@ dist/
 __pycache__/
 .vscode/
 .idea/
+# PaXini taxel maps: vendor data, kept next to the exe, never in the repo
+DP-S2015_taxel*.json

@@ -7,8 +7,8 @@ import CyberHand.Core
 // Bottom work area: mode selector + mode toolbar + mode content.
 Card {
     id: root
-    readonly property var modeKeys: ["text", "timeline", "controller", "stream", "live", "console", "canmon"]
-    readonly property var modeNames: ["Text", "Timeline", "Controller", "Stream", "Live", "Console", "CAN monitor"]
+    readonly property var modeKeys: ["text", "timeline", "controller", "stream", "live", "console", "canmon", "tactile"]
+    readonly property var modeNames: ["Text", "Timeline", "Controller", "Stream", "Live", "Console", "CAN monitor", "Tactile"]
     property int current: Math.max(0, modeKeys.indexOf(Core.activeMode))
 
     function setMode(key) {
@@ -57,6 +57,7 @@ Card {
             LiveMode {}
             ConsoleMode {}
             CanMonitorMode {}
+            TactileMode {}
         }
     }
 }

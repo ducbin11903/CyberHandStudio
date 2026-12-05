@@ -26,6 +26,7 @@
 #include "Recorder.h"
 #include "SerialLink.h"
 #include "StreamServer.h"
+#include "Tactile.h"
 #include "Telemetry.h"
 #include "TimelineModel.h"
 #include "Trajectory.h"
@@ -64,6 +65,7 @@ class AppCore : public QObject
     Q_PROPERTY(BoardMonitor *board READ board CONSTANT)
     Q_PROPERTY(EventLog *events READ events CONSTANT)
     Q_PROPERTY(Recorder *recorder READ recorder CONSTANT)
+    Q_PROPERTY(TactileModel *tactile READ tactile CONSTANT)
     Q_PROPERTY(QString defaultCadFolder READ defaultCadFolder CONSTANT)
     Q_PROPERTY(double refreshHz READ refreshHz WRITE setRefreshHz NOTIFY refreshHzChanged)
     Q_PROPERTY(QString runState READ runState NOTIFY runStateChanged)
@@ -120,6 +122,7 @@ public:
     BoardMonitor *board() const { return m_board; }
     EventLog *events() const { return m_events; }
     Recorder *recorder() const { return m_recorder; }
+    TactileModel *tactile() const { return m_tactile; }
     // bundled model: <app>/models/opengrasp_lite (deployed) or the source tree (dev)
     QString defaultCadFolder() const;
     // load the model folder from Visual settings ("" = bundled); false keeps the block hand
@@ -203,6 +206,9 @@ private:
     BoardMonitor *m_board;
     EventLog *m_events;
     Recorder *m_recorder;
+    TactileModel *m_tactile;
+    bool m_mbOnLink = false; // the USB / WiFi link answered "ID: CyberHand-MB ..."
+    void updateTactileLink();
     // per port: last log line that carried temp / rh / vbat (2 ports: U7 first)
     QElapsedTimer m_boardSeen[2];
     double m_refreshHz = 30;

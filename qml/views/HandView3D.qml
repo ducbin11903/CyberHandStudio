@@ -102,6 +102,7 @@ Card {
             id: hand
             visible: !root.useCad
             angles: root.shownAngles
+            tipColors: Core.tactile.fingerColors
         }
         HandRig {
             id: ghost
@@ -114,7 +115,7 @@ Card {
         }
         Loader3D {
             active: root.useCad
-            sourceComponent: CadHandRig { angles: root.shownAngles }
+            sourceComponent: CadHandRig { angles: root.shownAngles; tipColors: Core.tactile.fingerColors }
         }
         Loader3D {
             active: root.useCad && root.ghostOn

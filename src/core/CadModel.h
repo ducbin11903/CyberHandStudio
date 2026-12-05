@@ -64,6 +64,7 @@ public:
     Q_INVOKABLE bool load(const QString &folder);
     Q_INVOKABLE void unload();
     Q_INVOKABLE int meshLink(int mesh) const;
+    Q_INVOKABLE QString meshLinkName(int mesh) const;
     Q_INVOKABLE QColor meshColor(int mesh) const;
     const Mesh *mesh(int i) const { return (i >= 0 && i < m_meshes.size()) ? &m_meshes[i] : nullptr; }
     const QVector<Joint> &joints() const { return m_joints; }

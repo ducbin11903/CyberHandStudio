@@ -29,8 +29,11 @@ CAN through the MainBoard (adapter "MainBoard qua WiFi / USB"): --mb-bridge 8888
          emulates MainBoard fw mbtest-0.4: `cb on|off`, `cb`, `ping`, frames as "C <id> <hex>" lines, both
          MCB nodes behind it; sim commands (console "@MB ...") `simsilent <s>` (no output for s seconds),
          `simclose` (drop the TCP client).
+         Tactile (MainBoard mbtest-0.5): `px on|st|zero|stream|tax|off`, PXS / PXF / PXT / PXT3 with a moving
+         contact; --px-codes 3 (or 1,2,3,4,5,6), --px-ready-ms, --taxel-map <json>; `simpxcycle`, `simpxfault`.
 """
 import argparse
+import json
 import math
 import os
 import random
@@ -977,6 +980,158 @@ def can_dispatch(nodes, fid, data, flags, send):
     elif fid in (CAN_PING + 1, CAN_PING + 2):
         send(CAN_PONG + fid - CAN_PING, data, bool(flags & 1), bool(flags & 2))
 
+class PaxiniSim:
+    """MainBoard mbtest-0.5 tactile part: `px on|st|zero|stream|tax|off`, PXS / PXF / PXT / PXT3 lines.
+    A moving contact on every sensor in --px-codes; Fz has an offset until `px zero`."""
+
+    def __init__(self, say, a):
+        self.say = say
+        self.codes = [int(c) for c in str(a.px_codes).split(",") if c.strip()]
+        self.ready_ms = a.px_ready_ms
+        self.state = "off"
+        self.t_on = 0.0
+        self.seen = 0
+        self.zero = 0
+        self.fault = 1
+        self.stream_hz = 0
+        self.tax = (0, 0, False)   # code, hz, xyz
+        self.seq = 0
+        self.next_pxf = 0.0
+        self.next_tax = 0.0
+        self.t0 = time.time()
+        self.pos = None
+        if a.taxel_map:
+            try:
+                with open(a.taxel_map, encoding="utf-8") as f:
+                    tx = json.load(f)["taxels"]
+                self.pos = [None] * 52
+                for t in tx:
+                    self.pos[t["idx"]] = (t["pos"][0], t["pos"][1])
+            except (OSError, KeyError, ValueError) as e:
+                print("taxel map: %s" % e, flush=True)
+                self.pos = None
+        if self.pos is None:  # stand-in layout, 7 columns
+            self.pos = [((i % 7 - 3) * 2.5, (i // 7) * 2.6) for i in range(52)]
+
+    def mask(self):
+        m = 0
+        for c in self.codes:
+            m |= 1 << (c - 1)
+        return m
+
+    def pxs(self):
+        self.say("PXS,%s,%d,%d,2500,%d" % (self.state, self.seen, self.zero, self.fault))
+
+    def command(self, args):
+        c = args[0] if args else "help"
+        if c == "on":
+            if self.state != "off":
+                return self.say("OK px da on (%s)" % self.state)
+            self.state, self.t_on, self.zero, self.seen = "pre", time.time(), 0, 0
+            return self.say("OK px on (ready sau %d ms)" % self.ready_ms)
+        if c == "st":
+            return self.pxs()
+        if c == "off":
+            self.state, self.seen, self.zero, self.stream_hz, self.tax = "off", 0, 0, 0, (0, 0, False)
+            return self.say("OK px off")
+        if c == "zero":
+            if self.state != "ready":
+                return self.say("ERR px zero: chua ready (%s)" % self.state)
+            for code in self.codes:
+                self.say("  s%d zero OK" % code)
+            self.zero = self.mask()
+            return self.say("OK px zero %d/%d" % (len(self.codes), len(self.codes)))
+        if c == "stream":
+            try:
+                hz = int(args[1])
+            except (IndexError, ValueError):
+                return self.say("ERR px stream <0..83>")
+            self.stream_hz = max(0, min(83, hz))
+            return self.say("OK px stream %d Hz" % self.stream_hz)
+        if c == "tax":
+            try:
+                code = int(args[1])
+                hz = int(args[2]) if len(args) > 2 and args[2] != "xyz" else 10
+            except (IndexError, ValueError):
+                return self.say("ERR px tax <ma> [hz] [xyz]")
+            xyz = "xyz" in args[2:]
+            if code == 0:
+                self.tax = (0, 0, False)
+                return self.say("OK px tax 0 0 Hz (tat)")
+            self.tax = (code, max(1, min(83, hz)), xyz)
+            return self.say("OK px tax %d %d Hz%s (PXT%s: ma,ms,%s)"
+                            % (code, self.tax[1], " xyz" if xyz else "", "3" if xyz else "", "fx,fy,fz x52" if xyz else "fz x52"))
+        if c in ("help", "scan", "f"):
+            return self.say("px on|st|zero|stream <hz>|tax <ma> [hz] [xyz]|tax 0|off (sim)")
+        return self.say("ERR px: %s" % c)
+
+    def sim(self, c):
+        if c == "simpxcycle":
+            if self.state == "ready":
+                self.say("TACT: s%d treo 3 lan -> power-cycle ca 6, phai zero lai" % self.codes[0])
+                self.state, self.zero, self.t_on = "hold", 0, time.time() - (self.ready_ms - 2000) / 1000.0
+        elif c == "simpxfault":
+            self.fault = 0
+            self.say("FAULT: TACT_FAULT (TPS2553 qua dong)")
+            self.pxs()
+            self.fault = 1
+
+    def contact(self, code, t):
+        """total force (N) of one sensor and the centre of its contact"""
+        ph = t * 0.5 + code
+        fz = max(0.0, 1.5 + 5.0 * math.sin(ph))
+        fx = 1.5 * math.sin(t * 0.5) if fz > 0 else 0.0
+        fy = 1.0 * math.cos(t * 0.4) if fz > 0 else 0.0
+        cx, cy = 3.0 * math.sin(t * 0.3), 9.0 + 6.0 * math.cos(t * 0.23)
+        return fx, fy, fz, cx, cy
+
+    def step(self, now):
+        if self.state in ("pre", "pwr", "hold"):
+            dt = (now - self.t_on) * 1000.0
+            if self.state == "pre" and dt >= 1000:
+                self.state = "pwr"
+                self.say("TACT: rail on, cho cam bien khoi dong")
+            if self.state == "pwr" and dt >= 1200:
+                self.state = "hold"
+            if self.state == "hold" and dt >= self.ready_ms:
+                self.state, self.seen = "ready", self.mask()
+                self.say("TACT: ready, tra loi: %s" % " ".join(str(c) for c in self.codes))
+                self.pxs()
+        if self.state != "ready":
+            return
+        t = now - self.t0
+        ms = int(t * 1000)
+        if self.stream_hz > 0 and now >= self.next_pxf:
+            self.next_pxf = max(now, self.next_pxf + 1.0 / self.stream_hz) if self.next_pxf else now
+            self.seq += 1
+            fields = []
+            for code in range(1, 7):
+                if code not in self.codes:
+                    fields += ["", "", ""]
+                    continue
+                fx, fy, fz, _, _ = self.contact(code, t)
+                off = 0.0 if self.zero & (1 << (code - 1)) else 0.6
+                fields += [str(max(-128, min(127, round(fx * 10)))), str(max(-128, min(127, round(fy * 10)))),
+                           str(max(0, min(255, round((fz + off) * 10))))]
+            self.say("PXF,%d,%d,%d,%d,%s" % (ms, self.seq, self.mask(), self.zero, ",".join(fields)))
+        code, hz, xyz = self.tax
+        if code in self.codes and now >= self.next_tax:
+            self.next_tax = max(now, self.next_tax + 1.0 / hz) if self.next_tax else now
+            fx, fy, fz, cx, cy = self.contact(code, t)
+            amp = min(255.0, fz * 30.0)
+            vals = []
+            for (x, y) in self.pos:
+                d2 = (x - cx) ** 2 + (y - cy) ** 2
+                z = amp * math.exp(-d2 / (2 * 2.5 ** 2))
+                zi = max(0, min(255, int(round(z))))
+                if xyz:
+                    k = z / 255.0 * 60.0
+                    vals += [max(-128, min(127, int(round(k * fx)))), max(-128, min(127, int(round(k * fy)))), zi]
+                else:
+                    vals.append(zi)
+            self.say("PXT%s,%d,%d,%s" % ("3" if xyz else "", code, ms, ",".join(str(v) for v in vals)))
+
+
 
 def run_mb_bridge(a):
     """MainBoard mbtest-0.4 as a CAN bridge: TCP (WiFi module) or a pty (its USB CDC), both MCB nodes behind it"""
@@ -1077,6 +1232,8 @@ def run_mb_bridge(a):
     for nd in nodes:
         nd.g.no_vm = a.no_vm
 
+    px = PaxiniSim(say, a)
+
     def frame_line(rest):
         parts = rest.split()
         if not st["cb"]:
@@ -1105,8 +1262,12 @@ def run_mb_bridge(a):
             return frame_line(line[1:])
         if c == "ping":
             return say("pong")
+        if c == "px":
+            return px.command(args)
+        if c in ("simpxcycle", "simpxfault"):
+            return px.sim(c)
         if c == "i":
-            return say("ID: mcu=MB fw=mbtest-0.4-sim cb=%s" % ("on" if st["cb"] else "off"))
+            return say("ID: CyberHand-MB fw mbtest-0.5-sim sys=80000000 cb=%s px=%s" % ("on" if st["cb"] else "off", px.state))
         if c == "cb":
             if args and args[0] == "on":
                 st["cb"] = True
@@ -1142,6 +1303,7 @@ def run_mb_bridge(a):
         now = time.time()
         for nd in nodes:
             nd.step(now - last)
+        px.step(now)
         last = now
         time.sleep(0.001)
 
@@ -1243,6 +1405,9 @@ def main():
     ap.add_argument("--mb-bridge", metavar="PORT|pty",
                     help="MainBoard mbtest-0.4 CAN bridge (`cb on`, C lines) with both MCB nodes behind it: "
                          "TCP port (app: CAN -> MainBoard qua WiFi) or pty (CAN -> MainBoard qua USB)")
+    ap.add_argument("--px-codes", default="3", help="with --mb-bridge: tactile sensor codes present (CS 1..6), e.g. 3 or 1,2,3,4,5,6")
+    ap.add_argument("--px-ready-ms", type=int, default=9000, help="with --mb-bridge: time from `px on` to ready")
+    ap.add_argument("--taxel-map", help="with --mb-bridge: DP-S2015_taxels52.json for a contact shaped like the real pad")
     a = ap.parse_args()
 
     if a.can_udp:

@@ -242,6 +242,46 @@ Qua USB, MB → app kết thúc `\r\n` (app bỏ `\r`).
 **Thử không cần phần cứng**: `python tools/fw_sim.py --mb-bridge 8888` (TCP) hoặc `--mb-bridge pty` (in ra /dev/pts/N),
 2 node MCB phía sau. Lệnh sim qua `@MB`: `simsilent <s>` (im s giây → app phải nối lại), `simclose` (đóng TCP).
 
+## Tactile PaXini (MainBoard fw mbtest-0.5, `px ...`)
+
+6 cảm biến DP-S2015-Elite (mã CS 1..6) sau MainBoard. Lệnh text trên cùng kết nối tới MainBoard: USB (Kết nối 1 cổng),
+WiFi, hoặc CAN → MainBoard qua WiFi / USB (khi đó `px …` đi như `@MB`, dòng `PX…` xen với dòng `C …`).
+
+| Lệnh app gửi | Khi nào |
+|---|---|
+| `px st` | MainBoard vừa nhận ra (dòng `ID: CyberHand-MB …` trên USB / WiFi, hoặc cầu CAN vừa nối), nút ⟳ |
+| `px on`, rồi `px stream <hz>` | Nút **Bật** (stream tự chạy khi ready) |
+| `px stream <hz>` | Nhận `PXS,ready` mà chưa gửi stream (vd. nối lại khi cảm biến đã bật), đổi ô Stream |
+| `px zero` | Nút **Zero** (nhắc khi `seen` có bit mà `zero` chưa có). Sau `OK px zero` app gửi `px st` |
+| `px tax <mã> <hz> [xyz]` | Tick **Xem 52 điểm**, đổi cảm biến / Hz / Fx Fy. Qua WiFi tối đa 20 Hz |
+| `px tax 0` | Bỏ tick Xem 52 điểm |
+| `px off` | Nút **Tắt** |
+| `px stream 0`, `px tax 0` | Disconnect (không gửi `px off`, giữ zero) |
+
+Dòng nhận: `PXS,<trạng thái>,<seen>,<zero>,<spi_khz>,<fault>` (hiện trong Console),
+`PXF,<ms>,<seq>,<ok>,<zero>,fx1,fy1,fz1,…,fx6,fy6,fz6` (0.1 N, trống = con không đọc được),
+`PXT,<mã>,<ms>,fz0..fz51`, `PXT3,<mã>,<ms>,fx0,fy0,fz0,…` (số thô). `PXF/PXT/PXT3` không hiện trong Console
+(tick "Hiện dòng PX" để xem). `OK px on (ready sau N ms)` → đếm ngược; quá 3 s chưa ready → `px st`.
+Mất dòng PXF đếm theo `seq`. Con không có dòng PXF trong 1 s coi như không đọc được.
+
+**App** — mode **Tactile** (biểu tượng bàn tay): trạng thái, Bật / Zero / Tắt, 6 ô (Fx Fy Fz N, chưa zero / không đọc,
+gán mã → ngón, mặc định 1 T, 2 I, 3 M, 4 R, 5 P, 6 —, lưu trong profile), 52 điểm của cảm biến chọn kiểu PXSR nhìn từ trên
+(màu 10 mức `#00FF00 … #CD0000`, 0 = `#449999`, thang theo Fz lớn nhất của khung (tối thiểu 10) hoặc cố định 0–255,
+chấm r = min(0.09·(1 + fz/255·3), 0.27) mm, mũi tên lực cắt = phần tiếp tuyến của R·(fx, fy, fz) chiếu xuống mặt phẳng,
+dài √(fx²+fy²)/25 mm tối đa 2.5 mm, tuỳ chọn số idx), biểu đồ Fx Fy Fz 10 s của cảm biến chọn.
+Mô hình 3D: đầu ngón (khâu `X_tip`) tô màu theo Fz của cảm biến gán cho ngón đó, đỏ ở "Màu đầu ngón 3D" N (mặc định 10),
+dưới 0.3 N giữ màu gốc. Ghi CSV: thêm `S1_fx … S6_fz` (N) khi đang có dữ liệu tactile lúc bấm ghi.
+
+**Bản đồ điểm** (dữ liệu của hãng, không có trong repo): app tìm `DP-S2015_taxel_map.json` rồi `DP-S2015_taxels52.json`
+cạnh exe, trong `tactile/` cạnh exe, hoặc thư mục cấu hình; hoặc chọn file (nút thư mục, nhớ trong QSettings).
+`taxels[]`: `idx`, `pos` [x,y,z] mm, `R` 9 số. `interp[]` (nếu có): `neighbor` 4, `w` 4, `pos` (không có thì lấy trung bình
+có trọng số). Chỉ có 52 điểm thì app tự tạo điểm nội suy lưới 0.5 mm trong bao lồi, IDW 4 điểm gần nhất.
+Không có file: hiện Fz theo thứ tự idx 13 × 4.
+
+**Thử không cần phần cứng**: `python tools/fw_sim.py --mb-bridge 8888 --px-codes 1,2,3,4,5,6 --taxel-map DP-S2015_taxels52.json`
+(WiFi, hoặc CAN → MainBoard qua WiFi), `--mb-bridge pty` (USB). `--px-ready-ms` rút ngắn thời gian bật.
+Lệnh sim: `simpxcycle` (power-cycle, mất zero), `simpxfault` (FAULT TPS2553).
+
 ## WiFi (MainBoard, ESP32-S2 bridge)
 
 ESP32-S2-WROOM-1 trên MainBoard là cầu nối trong suốt TCP ↔ UART (921600) tới MCU3: byte nào đi byte đó.

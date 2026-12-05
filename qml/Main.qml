@@ -41,6 +41,7 @@ ApplicationWindow {
                 IconButton { iconPath: Icons.wifi; tip: qsTr("Stream"); checked: Core.activeMode === "stream"; onClicked: Core.activeMode = "stream" }
                 IconButton { iconPath: Icons.activity; tip: qsTr("Live log"); checked: Core.activeMode === "live"; onClicked: Core.activeMode = "live" }
                 IconButton { iconPath: Icons.terminal; tip: qsTr("Console"); checked: Core.activeMode === "console"; onClicked: Core.activeMode = "console" }
+                IconButton { iconPath: Icons.hand; tip: qsTr("Tactile (cảm biến lực PaXini)"); checked: Core.activeMode === "tactile"; onClicked: Core.activeMode = "tactile" }
                 IconButton {
                     visible: Core.ctrl.connectionMode === 2 || Core.activeMode === "canmon"
                     iconPath: Icons.canbus

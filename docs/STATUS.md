@@ -1,6 +1,6 @@
 # Trạng thái phát triển
 
-Cập nhật: 2026-12-01
+Cập nhật: 2026-12-05
 
 ## Đã xong
 
@@ -102,6 +102,16 @@ Cập nhật: 2026-12-01
 - `--can mb:<host>[:port]`, `--can mb:usb:<COM>`; host/port/cổng lưu trong profile.
 - fw_sim `--mb-bridge <port>` (TCP) / `--mb-bridge pty` (USB) giả lập MainBoard + 2 node MCB; `@MB simsilent <s>`,
   `@MB simclose` để thử mất link.
+
+### 0.10.0 — Tactile PaXini (MainBoard mbtest-0.5)
+
+- Mode Tactile: Bật / Zero / Tắt (bấm nút), trạng thái + đếm ngược ready, nhắc zero, 6 ô lực tổng, gán mã → ngón.
+- 52 điểm của 1 cảm biến kiểu PXSR (2D nhìn từ trên, màu theo Fz, mũi tên lực cắt, số idx), biểu đồ Fx Fy Fz.
+- Đầu ngón mô hình 3D tô màu theo Fz. CSV thêm `S1_fx … S6_fz`.
+- Chạy trên cả 3 đường tới MainBoard: USB (1 cổng), WiFi, CAN → MainBoard. Dòng stream ẩn khỏi Console.
+- Bản đồ điểm đọc từ file ngoài (dữ liệu của hãng); app tự nội suy khi chỉ có 52 điểm.
+- fw_sim: giả lập `px …` + PXS/PXF/PXT/PXT3 trong `--mb-bridge`.
+- Chưa thử với board thật (mbtest-0.5 chưa chạy trên board).
 
 ## Giả định cần Duc xác nhận
 

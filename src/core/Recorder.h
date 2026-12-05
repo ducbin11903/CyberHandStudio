@@ -9,9 +9,11 @@
 class HandModel;
 class Telemetry;
 class BoardMonitor;
+class TactileModel;
 
 // Records the live state to CSV, one row per log sample:
-// t, joint angles (T2 .. P, replayable in Text mode), targets, currents, en, flt, mode, temp, rh, vbat.
+// t, joint angles (T2 .. P, replayable in Text mode), targets, currents, en, flt, mode, temp, rh, vbat,
+// and S1_fx .. S6_fz (N) when the tactile sensors are streaming.
 // Missing values are left empty (not 0).
 class Recorder : public QObject
 {
@@ -41,6 +43,8 @@ public:
     Q_INVOKABLE void stop();
     Q_INVOKABLE bool toggle();
     void onSample(double t);
+    // tactile sensors: S1_fx .. S6_fz (N) are added when force data is coming in at start
+    void setTactile(TactileModel *t) { m_tact = t; }
 
 signals:
     void stateChanged();
@@ -51,6 +55,8 @@ private:
     HandModel *m_hand;
     Telemetry *m_tel;
     BoardMonitor *m_board;
+    TactileModel *m_tact = nullptr;
+    bool m_withTact = false;
     QFile m_file;
     QTextStream m_out;
     QString m_path;
