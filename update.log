@@ -1,0 +1,13 @@
+10:08:59  app 0.10.0 · build 27 · 7705678 -> zip
+10:09:01  script: waiting for the app (pid 2708) to close
+10:09:02  copy D:\a\_temp\msys64\tmp\CyberHandStudio-update\stage -> D:\a\CyberHandStudio\CyberHandStudio\upd\app
+10:09:03    ------------------------------------------------------------------------------
+10:09:03    Total    Copied   Skipped  Mismatch    FAILED    Extras
+10:09:03    Dirs :        79         0        79         0         0         0
+10:09:03    Files :      1519      1519         0         0         0         1
+10:09:03    Bytes :  174.41 m  174.41 m         0         0         0       226
+10:09:03    Times :   0:00:00   0:00:00                       0:00:00   0:00:00
+10:09:03    Speed :           298,841,377 Bytes/sec.
+10:09:03    Speed :            17,099.840 MegaBytes/min.
+10:09:03    Ended : Saturday, December 5, 2026 10:09:03 AM
+10:09:03  done (robocopy 3), starting the app
