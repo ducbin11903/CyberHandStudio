@@ -1026,6 +1026,7 @@ QJsonObject AppCore::collect() const
     o.insert(QStringLiteral("calibration"), QJsonObject{
         {QStringLiteral("sweepPct"), m_calib->sweepPct()},
         {QStringLiteral("stopDeg"), m_calib->stopDeg()},
+        {QStringLiteral("stopMa"), m_calib->stopMa()},
         {QStringLiteral("syncOnConnect"), m_calib->syncOnConnect()}});
     o.insert(QStringLiteral("refreshHz"), m_refreshHz);
     o.insert(QStringLiteral("thumbKeys"), 2); // 2: T1 = thumb rotation, T2 = thumb flexion
@@ -1145,6 +1146,7 @@ void AppCore::apply(const QJsonObject &o)
     if (!cal.isEmpty()) {
         m_calib->setSweepPct(cal.value(QStringLiteral("sweepPct")).toDouble(m_calib->sweepPct()));
         m_calib->setStopDeg(cal.value(QStringLiteral("stopDeg")).toDouble(m_calib->stopDeg()));
+        m_calib->setStopMa(cal.value(QStringLiteral("stopMa")).toDouble(m_calib->stopMa()));
         m_calib->setSyncOnConnect(cal.value(QStringLiteral("syncOnConnect")).toBool(m_calib->syncOnConnect()));
     }
     setRefreshHz(o.value(QStringLiteral("refreshHz")).toDouble(m_refreshHz));

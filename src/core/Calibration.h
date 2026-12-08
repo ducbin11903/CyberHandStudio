@@ -32,6 +32,7 @@ class Calibration : public QObject
     Q_PROPERTY(QString status READ status NOTIFY stateChanged)
     Q_PROPERTY(double sweepPct READ sweepPct WRITE setSweepPct NOTIFY settingsChanged)
     Q_PROPERTY(double stopDeg READ stopDeg WRITE setStopDeg NOTIFY settingsChanged)
+    Q_PROPERTY(double stopMa READ stopMa WRITE setStopMa NOTIFY settingsChanged)
     Q_PROPERTY(bool syncOnConnect READ syncOnConnect WRITE setSyncOnConnect NOTIFY settingsChanged)
 
 public:
@@ -53,6 +54,9 @@ public:
     void setSweepPct(double p);
     double stopDeg() const { return m_stopDeg; }
     void setStopDeg(double d);
+    // flexion stop also detected by current: |i| above this for kStopCurrentMs (0 = encoder only)
+    double stopMa() const { return m_stopMa; }
+    void setStopMa(double ma);
     bool syncOnConnect() const { return m_sync; }
     void setSyncOnConnect(bool s);
 
@@ -77,6 +81,7 @@ signals:
 
 private:
     enum State { Idle, Homing, Flexing };
+    static constexpr int kStopCurrentMs = 100;
     void refit();
     void tick();
     void homed();
@@ -97,9 +102,11 @@ private:
     QString m_status;
     double m_sweepPct = 30;
     double m_stopDeg = 90;
+    double m_stopMa = 250;
     bool m_sync = true;
     QTimer m_timer;
     QElapsedTimer m_clock;
     QElapsedTimer m_stall;
+    QElapsedTimer m_overI;
     bool m_sawHomeMode = false;
 };

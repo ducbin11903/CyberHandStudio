@@ -44,6 +44,7 @@ void Calibration::homed()
         m_state = Flexing;
         m_clock.restart();
         m_stall.invalidate();
+        m_overI.invalidate();
         m_ctrl->setDuty(qAbs(m_sweepPct));
         setStatus(tr("Đang gập tới chặn…"));
         emit stateChanged();
@@ -95,6 +96,15 @@ void Calibration::setStopDeg(double d)
     if (qFuzzyCompare(d + 1000, m_stopDeg + 1000))
         return;
     m_stopDeg = d;
+    emit settingsChanged();
+}
+
+void Calibration::setStopMa(double ma)
+{
+    ma = qBound(0.0, ma, 5000.0);
+    if (qFuzzyCompare(ma + 1, m_stopMa + 1))
+        return;
+    m_stopMa = ma;
     emit settingsChanged();
 }
 
@@ -273,22 +283,37 @@ void Calibration::tick()
         finish(tr("Firmware báo lỗi (flt=%1)").arg(m_tel->flt()), false);
         return;
     }
-    // stalled at the flexion stop: duty applied, encoder still
-    const bool stalled = m_clock.elapsed() > 600 && m_tel->noMotion();
+    // at the flexion stop: encoder still (duty applied) for 300 ms, or current above
+    // stopMa for 100 ms, whichever comes first (same idea as the firmware's home).
+    // Current matters when the worm skips teeth at the stop: the motor keeps turning,
+    // so the encoder never stands still.
+    const bool settled = m_clock.elapsed() > 600;
+    const Joint *j = m_hand->joint(m_joint);
+    const double iMa = qAbs(j ? j->currentMa() : m_tel->iMa());
+    const bool stalled = settled && m_tel->noMotion();
+    const bool overI = settled && m_stopMa > 0 && iMa > m_stopMa;
     if (stalled) {
         if (!m_stall.isValid())
             m_stall.start();
-        if (m_stall.elapsed() >= 300) {
-            const Joint *j = m_hand->joint(m_joint);
-            m_pts.append({j ? j->rawCounts() : m_tel->pos(), m_stopDeg});
-            refit();
-            finish(m_hasFit ? tr("xong, %1 count/90°").arg(LineParser::num(fitCountsPer90(), 1))
-                            : tr("không đo được hành trình"),
-                   m_hasFit);
-            return;
-        }
     } else {
         m_stall.invalidate();
+    }
+    if (overI) {
+        if (!m_overI.isValid())
+            m_overI.start();
+    } else {
+        m_overI.invalidate();
+    }
+    const bool byMotion = m_stall.isValid() && m_stall.elapsed() >= 300;
+    const bool byCurrent = m_overI.isValid() && m_overI.elapsed() >= kStopCurrentMs;
+    if (byMotion || byCurrent) {
+        m_pts.append({j ? j->rawCounts() : m_tel->pos(), m_stopDeg});
+        refit();
+        const QString why = byCurrent ? tr(" (dòng %1 mA)").arg(qRound(iMa)) : tr(" (encoder đứng)");
+        finish(m_hasFit ? tr("xong, %1 count/90°").arg(LineParser::num(fitCountsPer90(), 1)) + why
+                        : tr("không đo được hành trình"),
+               m_hasFit);
+        return;
     }
     if (m_clock.elapsed() > 15000)
         finish(tr("Không tới chặn gập trong 15 s"), false);

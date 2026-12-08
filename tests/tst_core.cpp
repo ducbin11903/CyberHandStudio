@@ -491,6 +491,47 @@ private slots:
         QCOMPARE(tel.homed(), 0);
     }
 
+    void calibrationStopsOnCurrent()
+    {
+        // worm skipping at the flexion stop: encoder keeps moving, current is high -> sweep ends
+        HandModel hand;
+        Telemetry tel(&hand);
+        SerialLink link;
+        ConsoleModel console;
+        HandController ctrl(&link, &console, &hand);
+        Calibration cal(&hand, &ctrl, &tel, &link, &console);
+        link.openVirtual();
+        cal.setJoint(hand.benchJoint());
+        cal.setStopMa(200);
+        QVERIFY(cal.startSweep());
+        tel.processText(QStringLiteral("HOME: done, zero set here"));
+        QVERIFY(cal.running());
+        int pos = 0;
+        double t = 0;
+        auto feed = [&](int iMa) {
+            pos += 50; // still moving: no "encoder still" stall
+            t += 0.05;
+            const ParsedLine p = LineParser::parse(
+                QStringLiteral("en:1,duty:30,out:30.0,i_mA:%1,flt:0,diag:1,pos:%2,tgt:%2,vel:1000,mode:0").arg(iMa).arg(pos));
+            tel.processTelemetry(t, p.names, p.values);
+        };
+        // below the threshold: keeps sweeping
+        for (int k = 0; k < 20; ++k) {
+            feed(150);
+            QTest::qWait(50);
+        }
+        QVERIFY(cal.running());
+        // above the threshold for > 100 ms: done, point taken at the stop angle
+        for (int k = 0; k < 10 && cal.running(); ++k) {
+            feed(400);
+            QTest::qWait(50);
+        }
+        QVERIFY2(!cal.running(), qPrintable(cal.status()));
+        QVERIFY2(cal.status().contains(QStringLiteral("mA")), qPrintable(cal.status()));
+        QCOMPARE(cal.points().size(), 2);
+        QCOMPARE(cal.points().last().toMap().value(QStringLiteral("deg")).toDouble(), 90.0);
+    }
+
     void dualPortRouting()
     {
         // 2 ports: U6 on port 1, U7 on port 2, commands routed by joint owner

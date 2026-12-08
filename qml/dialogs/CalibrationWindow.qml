@@ -87,6 +87,20 @@ ToolWindow {
                 label: qsTr("Góc chặn gập"); labelWidth: 110
                 NumberField { Layout.fillWidth: true; value: win.cal.stopDeg; decimals: 1; from: -360; to: 360; unit: "°"; onCommitted: (v) => win.cal.stopDeg = v }
             }
+            FormRow {
+                label: qsTr("Dòng home"); labelWidth: 110
+                NumberField {
+                    Layout.fillWidth: true; value: Core.ctrl.homeMa; decimals: 0; from: 0; to: 5000; unit: "mA"
+                    onCommitted: (v) => Core.ctrl.homeMa = v
+                }
+            }
+            FormRow {
+                label: qsTr("Dòng chặn gập"); labelWidth: 110
+                NumberField {
+                    Layout.fillWidth: true; value: win.cal.stopMa; decimals: 0; from: 0; to: 5000; unit: "mA"
+                    onCommitted: (v) => win.cal.stopMa = v
+                }
+            }
             FlatCheck {
                 text: qsTr("Ghi cnt/90° xuống firmware khi kết nối")
                 checked: win.cal.syncOnConnect
